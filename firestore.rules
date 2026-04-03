@@ -1,0 +1,247 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId (uid)
+    // Fields:
+    //   - uid: string (required)
+    //   - displayName: string (required)
+    //   - email: string (required, email format)
+    //   - photoURL: string (optional, url format)
+    //   - createdAt: string (required, iso date format)
+    //   - totalLogins: number (optional)
+    //   - ultimoAcesso: number (optional, timestamp)
+    //   - tempoUso: number (optional)
+    //   - premium: bool (optional)
+    //
+    // Collection: eventos
+    // Document ID: auto-generated
+    // Fields:
+    //   - userId: string (required)
+    //   - evento: string (required)
+    //   - timestamp: timestamp (required)
+    //
+    // Collection: users/{userId}/assets
+    // Document ID: assetId
+    // Fields:
+    //   - symbol: string (required, 4-6 chars)
+    //   - name: string (required)
+    //   - type: string (required, STOCK/FII)
+    //   - quantity: number (required, positive)
+    //   - averagePrice: number (required, positive)
+    //   - currentPrice: number (required, positive)
+    //   - lastUpdated: string (required, iso date format)
+    //   - yieldOnCost: number (optional)
+    //   - dividendYield: number (optional)
+    //   - totalDividends: number (optional)
+    //   - targetPrice: number (optional)
+    //   - profitGoal: number (optional)
+    //
+    // Collection: users/{userId}/transactions
+    // Document ID: transactionId
+    // Fields:
+    //   - symbol: string (required)
+    //   - type: string (required, BUY/SELL)
+    //   - quantity: number (required, positive)
+    //   - price: number (required, positive)
+    //   - date: string (required, iso date format)
+    //   - hash: string (required)
+    //   - previousHash: string (optional)
+    //   - index: number (required)
+    //   - isAIVerified: bool (optional)
+    //   - verificationReason: string (optional)
+    //
+    // Collection: users/{userId}/dividends
+    // Document ID: dividendId
+    // Fields:
+    //   - symbol: string (required)
+    //   - amount: number (required, positive)
+    //   - amountPerShare: number (required, positive)
+    //   - quantity: number (required, positive)
+    //   - date: string (required, iso date format)
+    //   - dataCom: string (optional, iso date format)
+    //   - dataEx: string (optional, iso date format)
+    //   - type: string (required, DIVIDEND/JCP/RENDIMENTO)
+    //   - status: string (required, PAID/PREDICTED/ANNOUNCED)
+    //
+    // Collection: b3_assets
+    // Document ID: ticker
+    // Fields:
+    //   - ticker: string (required)
+    //   - name: string (required)
+    //   - type: string (required, STOCK/FII/ETF/BDR)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "dashfire@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string && (
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$") ||
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$")
+      );
+    }
+
+    function isPositive(val) {
+      return val is number && val >= 0;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return data.uid is string &&
+             data.displayName is string && data.displayName.size() < 100 &&
+             isValidEmail(data.email) &&
+             (data.photoURL == null || isValidUrl(data.photoURL)) &&
+             isValidDateString(data.createdAt) &&
+             (!('totalLogins' in data) || data.totalLogins is number) &&
+             (!('ultimoAcesso' in data) || data.ultimoAcesso is number) &&
+             (!('tempoUso' in data) || data.tempoUso is number) &&
+             (!('online' in data) || data.online is bool) &&
+             (!('premium' in data) || data.premium is bool);
+    }
+
+    function isValidAsset(data) {
+      return data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 10 &&
+             data.name is string && data.name.size() < 100 &&
+             data.type in ['STOCK', 'FII'] &&
+             isPositive(data.quantity) &&
+             isPositive(data.averagePrice) &&
+             isPositive(data.currentPrice) &&
+             isValidDateString(data.lastUpdated) &&
+             (!('yieldOnCost' in data) || data.yieldOnCost is number) &&
+             (!('dividendYield' in data) || data.dividendYield is number) &&
+             (!('totalDividends' in data) || data.totalDividends is number) &&
+             (!('targetPrice' in data) || data.targetPrice is number) &&
+             (!('profitGoal' in data) || data.profitGoal is number);
+    }
+
+    function isValidTransaction(data) {
+      return data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 10 &&
+             data.type in ['BUY', 'SELL'] &&
+             isPositive(data.quantity) &&
+             isPositive(data.price) &&
+             isValidDateString(data.date) &&
+             data.hash is string &&
+             (data.previousHash == null || data.previousHash is string) &&
+             data.index is number &&
+             (!('isAIVerified' in data) || data.isAIVerified is bool) &&
+             (!('verificationReason' in data) || data.verificationReason is string);
+    }
+
+    function isValidDividend(data) {
+      return data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 10 &&
+             isPositive(data.amount) &&
+             isPositive(data.amountPerShare) &&
+             isPositive(data.quantity) &&
+             isValidDateString(data.date) &&
+             (!('dataCom' in data) || isValidDateString(data.dataCom)) &&
+             (!('dataEx' in data) || isValidDateString(data.dataEx)) &&
+             data.type in ['DIVIDEND', 'JCP', 'RENDIMENTO'] &&
+             data.status in ['PAID', 'PREDICTED', 'ANNOUNCED'];
+    }
+
+    function isValidReport(data) {
+      return data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 10 &&
+             data.summary is string && data.summary.size() < 2000 &&
+             data.sentiment in ['BULLISH', 'NEUTRAL', 'BEARISH'] &&
+             isValidDateString(data.date);
+    }
+
+    function isValidB3Asset(data) {
+      return data.ticker is string && data.ticker.size() >= 3 && data.ticker.size() <= 10 &&
+             data.name is string && data.name.size() < 100 &&
+             data.type in ['STOCK', 'FII', 'ETF', 'BDR'];
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /b3_assets/{ticker} {
+      allow read: if true;
+      allow create, update: if isAuthenticated() && isValidB3Asset(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if (isOwner(userId) || isAdmin()) && isValidUser(request.resource.data);
+      allow delete: if isAdmin();
+
+      match /assets/{assetId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidAsset(request.resource.data);
+        allow update: if isOwner(userId) && isValidAsset(request.resource.data);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /transactions/{transactionId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidTransaction(request.resource.data);
+        allow update: if (isOwner(userId) || isAdmin()) && (isValidTransaction(request.resource.data) || isAdmin());
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /dividends/{dividendId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidDividend(request.resource.data);
+        allow update: if isOwner(userId) && isValidDividend(request.resource.data);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /reports/{reportId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidReport(request.resource.data);
+        allow update: if isOwner(userId) && isValidReport(request.resource.data);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    match /eventos/{eventoId} {
+      allow read: if isAdmin();
+      allow create: if isAuthenticated() && 
+                    request.resource.data.userId == request.auth.uid &&
+                    request.resource.data.evento is string &&
+                    request.resource.data.timestamp == request.time;
+    }
+
+    // Default deny
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}

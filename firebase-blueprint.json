@@ -1,0 +1,109 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile and settings",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "online": { "type": "boolean" },
+        "ultimoAcesso": { "type": "number", "description": "Timestamp of last access" }
+      },
+      "required": ["uid", "email"]
+    },
+    "Asset": {
+      "title": "Asset",
+      "description": "A stock or FII in the user's portfolio",
+      "type": "object",
+      "properties": {
+        "symbol": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["STOCK", "FII"] },
+        "quantity": { "type": "number" },
+        "averagePrice": { "type": "number" },
+        "currentPrice": { "type": "number" },
+        "lastUpdated": { "type": "string", "format": "date-time" },
+        "yieldOnCost": { "type": "number" },
+        "dividendYield": { "type": "number" },
+        "totalDividends": { "type": "number" },
+        "targetPrice": { "type": "number" },
+        "profitGoal": { "type": "number" }
+      },
+      "required": ["symbol", "type", "quantity", "averagePrice"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "An immutable buy or sell transaction with integrity hash",
+      "type": "object",
+      "properties": {
+        "symbol": { "type": "string" },
+        "type": { "type": "string", "enum": ["BUY", "SELL"] },
+        "quantity": { "type": "number" },
+        "price": { "type": "number" },
+        "date": { "type": "string", "format": "date-time" },
+        "hash": { "type": "string", "description": "Integrity hash for blockchain-like security" },
+        "previousHash": { "type": "string", "description": "Hash of the previous transaction in the chain" },
+        "index": { "type": "integer", "description": "Position in the transaction chain" },
+        "isAIVerified": { "type": "boolean" },
+        "verificationReason": { "type": "string" }
+      },
+      "required": ["symbol", "type", "quantity", "price", "date", "hash", "index"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Daily summary of manager reports and market news for an asset",
+      "type": "object",
+      "properties": {
+        "symbol": { "type": "string" },
+        "summary": { "type": "string" },
+        "sentiment": { "type": "string", "enum": ["BULLISH", "NEUTRAL", "BEARISH"] },
+        "source": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" }
+      },
+      "required": ["symbol", "summary", "sentiment", "date"]
+    },
+    "Dividend": {
+      "title": "Dividend",
+      "description": "Dividend payment record",
+      "type": "object",
+      "properties": {
+        "symbol": { "type": "string" },
+        "amount": { "type": "number", "description": "Total amount received" },
+        "amountPerShare": { "type": "number", "description": "Amount per share" },
+        "quantity": { "type": "number", "description": "Quantity of shares held at the time" },
+        "date": { "type": "string", "format": "date-time", "description": "Payment date" },
+        "dataCom": { "type": "string", "format": "date-time" },
+        "dataEx": { "type": "string", "format": "date-time" },
+        "type": { "type": "string", "enum": ["DIVIDEND", "JCP", "RENDIMENTO"] },
+        "status": { "type": "string", "enum": ["PAID", "PREDICTED", "ANNOUNCED"] }
+      },
+      "required": ["symbol", "amount", "amountPerShare", "quantity", "date", "type", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile document"
+    },
+    "/users/{userId}/assets/{assetId}": {
+      "schema": "Asset",
+      "description": "User's portfolio assets"
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": "Transaction",
+      "description": "User's transaction history"
+    },
+    "/users/{userId}/dividends/{dividendId}": {
+      "schema": "Dividend",
+      "description": "User's dividend history and predictions"
+    },
+    "/users/{userId}/reports/{reportId}": {
+      "schema": "Report",
+      "description": "Daily asset reports and analysis"
+    }
+  }
+}
