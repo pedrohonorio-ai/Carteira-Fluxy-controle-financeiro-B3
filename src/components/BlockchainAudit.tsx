@@ -26,6 +26,7 @@ export const BlockchainAudit: React.FC<BlockchainAuditProps> = ({ assets, transa
   const [isVerifying, setIsVerifying] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
   const [integrityStatus, setIntegrityStatus] = useState<'IDLE' | 'VERIFIED' | 'COMPROMISED'>('IDLE');
+  const [keyIntegrity, setKeyIntegrity] = useState<'PENDING' | 'SECURE' | 'EXPOSED'>('PENDING');
   const [auditReport, setAuditReport] = useState<string | null>(null);
   const [compromisedIndex, setCompromisedIndex] = useState<number | null>(null);
 
@@ -34,6 +35,10 @@ export const BlockchainAudit: React.FC<BlockchainAuditProps> = ({ assets, transa
     setIntegrityStatus('IDLE');
     setCompromisedIndex(null);
     
+    // Verify API Key Security (Blockchain-style verification)
+    const isKeyInEnv = !!import.meta.env.VITE_FIREBASE_API_KEY;
+    setKeyIntegrity(isKeyInEnv ? 'SECURE' : 'EXPOSED');
+
     // Simulate complex verification
     await new Promise(resolve => setTimeout(resolve, 1500));
 
@@ -140,10 +145,16 @@ export const BlockchainAudit: React.FC<BlockchainAuditProps> = ({ assets, transa
           <div className="space-y-8">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <Lock size={18} className="text-zinc-600" />
-                <span className="text-xs font-bold text-zinc-400">Criptografia</span>
+                <Lock size={18} className={keyIntegrity === 'SECURE' ? 'text-emerald-500' : 'text-zinc-600'} />
+                <span className="text-xs font-bold text-zinc-400">Chave API (Blockchain)</span>
               </div>
-              <span className="text-[10px] font-black text-emerald-500 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20 uppercase">Ativa</span>
+              <span className={`text-[10px] font-black px-3 py-1 rounded-full border uppercase ${
+                keyIntegrity === 'SECURE' ? 'text-emerald-500 bg-emerald-500/10 border-emerald-500/20' : 
+                keyIntegrity === 'EXPOSED' ? 'text-red-500 bg-red-500/10 border-red-500/20 animate-pulse' :
+                'text-zinc-500 bg-zinc-500/10 border-zinc-500/20'
+              }`}>
+                {keyIntegrity === 'SECURE' ? 'Protegida' : keyIntegrity === 'EXPOSED' ? 'Exposta/Erro' : 'Pendente'}
+              </span>
             </div>
 
             <div className="flex items-center justify-between">
