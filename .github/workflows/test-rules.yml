@@ -1,0 +1,64 @@
+# Testes das regras do Firestore (emulador) — CI
+#
+# Por que CI e não só local: o firebase-tools exige JDK 21+ para rodar o
+# emulador do Firestore, e a VM de desenvolvimento tem OpenJDK 17. No
+# GitHub Actions o Java 21 é instalado do zero a cada run (setup-java),
+# então os 9 testes de `tests/firestore.rules.test.ts` rodam sem depender
+# de nada instalado na máquina de quem desenvolve.
+#
+# O que os testes cobrem (ver tests/firestore.rules.test.ts):
+# - listar /users negado para usuário comum, permitido para admin;
+# - escrever `role`/`premium` no próprio perfil negado (create e update);
+# - admin pode dar `role`/`premium`; fluxo normal intacto.
+#
+# Nenhum beta com usuários reais antes desses testes passarem (veredito do
+# Claude, follow-up 2 da Etapa 4): eles cobrem a correção mais crítica da
+# Etapa 3 — o cliente não pode se promover a admin nem liberar o próprio
+# premium.
+#
+# Para rodar localmente (precisa de JDK 21+ instalado):
+#   npm run test:rules
+
+name: Testes das regras do Firestore
+
+on:
+  push:
+    branches: [main, correcoes-xodo]
+    paths:
+      - 'firestore.rules'
+      - 'tests/**'
+      - 'firebase.json'
+      - 'package.json'
+      - '.github/workflows/test-rules.yml'
+  pull_request:
+    paths:
+      - 'firestore.rules'
+      - 'tests/**'
+      - 'firebase.json'
+      - 'package.json'
+
+jobs:
+  test-rules:
+    name: Regras do Firestore (emulador)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Java 21 (exigido pelo firebase-tools para o emulador)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Instalar dependências
+        run: npm install --no-audit --no-fund
+
+      - name: Rodar os testes de regras no emulador
+        run: npm run test:rules
