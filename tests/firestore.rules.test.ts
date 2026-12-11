@@ -13,6 +13,10 @@
  *    `purchases`, `pendingPurchases` ou `entitlements`, nem lê compras
  *    pendentes; só lê o próprio `entitlements/{uid}` (ver
  *    docs/entitlements.md).
+ * 5. Lista de espera: `waitlist` é só do servidor (Admin SDK). Nem usuário
+ *    comum nem admin do app leem ou escrevem — o admin não precisa ver os
+ *    e-mails da lista pelo cliente. A coleção é negada pelo default-deny
+ *    das regras; estes casos travam esse comportamento.
  *
  * Como rodar (precisa de Java 17+ para o emulador do Firestore):
  *   npm install            # instala firebase-tools e @firebase/rules-unit-testing
@@ -115,6 +119,19 @@ beforeAll(async () => {
       source: 'hotmart',
       sourceRef: 'HP1',
       createdAt: new Date().toISOString(),
+    });
+    // Lista de espera: uma inscrição gravada pelo servidor (Admin SDK).
+    // O id real é o SHA-256 do e-mail; aqui basta um id qualquer.
+    await setDoc(doc(db, 'waitlist/inscricao-teste'), {
+      email: 'interessado@exemplo.com',
+      interesse: 'dividendos',
+      oferta: 'vitalicio',
+      consentimento: true,
+      consentimentoEm: new Date().toISOString(),
+      origem: 'landing',
+      status: 'novo',
+      criadoEm: new Date().toISOString(),
+      atualizadoEm: new Date().toISOString(),
     });
   });
 });
@@ -266,5 +283,58 @@ describe('compras e entitlements — só o servidor escreve (Etapa 4, parte 2)',
   test('admin NÃO escreve entitlements pelo cliente (só Admin SDK / Console)', async () => {
     const db = testEnv.authenticatedContext('admin1', { email: 'admin1@exemplo.com' }).firestore();
     await assertFails(updateDoc(doc(db, 'entitlements/alice'), { product: 'free' }));
+  });
+});
+
+describe('lista de espera — waitlist só do servidor', () => {
+  const novaInscricao = {
+    email: 'outro@exemplo.com',
+    interesse: 'fiis',
+    oferta: 'anual',
+    consentimento: true,
+    origem: 'landing',
+    status: 'novo',
+  };
+
+  test('usuário comum NÃO lê uma inscrição da waitlist', async () => {
+    const db = testEnv.authenticatedContext('alice', { email: 'alice@exemplo.com' }).firestore();
+    await assertFails(getDoc(doc(db, 'waitlist/inscricao-teste')));
+  });
+
+  test('usuário comum NÃO lista a waitlist', async () => {
+    const db = testEnv.authenticatedContext('alice', { email: 'alice@exemplo.com' }).firestore();
+    await assertFails(getDocs(collection(db, 'waitlist')));
+  });
+
+  test('usuário comum NÃO cria inscrição na waitlist pelo cliente', async () => {
+    const db = testEnv.authenticatedContext('alice', { email: 'alice@exemplo.com' }).firestore();
+    await assertFails(setDoc(doc(db, 'waitlist/outra-inscricao'), novaInscricao));
+  });
+
+  test('usuário comum NÃO atualiza nem exclui inscrição da waitlist', async () => {
+    const db = testEnv.authenticatedContext('alice', { email: 'alice@exemplo.com' }).firestore();
+    await assertFails(updateDoc(doc(db, 'waitlist/inscricao-teste'), { status: 'convidado' }));
+    await assertFails(deleteDoc(doc(db, 'waitlist/inscricao-teste')));
+  });
+
+  test('admin NÃO lê uma inscrição da waitlist pelo cliente', async () => {
+    const db = testEnv.authenticatedContext('admin1', { email: 'admin1@exemplo.com' }).firestore();
+    await assertFails(getDoc(doc(db, 'waitlist/inscricao-teste')));
+  });
+
+  test('admin NÃO lista a waitlist pelo cliente', async () => {
+    const db = testEnv.authenticatedContext('admin1', { email: 'admin1@exemplo.com' }).firestore();
+    await assertFails(getDocs(collection(db, 'waitlist')));
+  });
+
+  test('admin NÃO cria inscrição na waitlist pelo cliente', async () => {
+    const db = testEnv.authenticatedContext('admin1', { email: 'admin1@exemplo.com' }).firestore();
+    await assertFails(setDoc(doc(db, 'waitlist/outra-inscricao'), novaInscricao));
+  });
+
+  test('admin NÃO atualiza nem exclui inscrição da waitlist pelo cliente', async () => {
+    const db = testEnv.authenticatedContext('admin1', { email: 'admin1@exemplo.com' }).firestore();
+    await assertFails(updateDoc(doc(db, 'waitlist/inscricao-teste'), { status: 'convidado' }));
+    await assertFails(deleteDoc(doc(db, 'waitlist/inscricao-teste')));
   });
 });
