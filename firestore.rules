@@ -76,6 +76,45 @@ service cloud.firestore {
     //   - name: string (required)
     //   - type: string (required, STOCK/FII/ETF/BDR)
     //
+    // Collection: purchases (fonte de verdade dos direitos — ver
+    // docs/entitlements.md; só o servidor escreve)
+    // Document ID: <source>:<transactionId>:<eventType> (determinístico —
+    // idempotência do webhook)
+    // Fields:
+    //   - source: string (hotmart/kiwify/manual/migration)
+    //   - sourceRef: string (id da transação na plataforma)
+    //   - eventType: string (approved/refunded/chargeback)
+    //   - product: string (founder-lifetime/annual/monthly)
+    //   - amount: number (valor pago)
+    //   - currency: string (BRL)
+    //   - status: string (active/refunded/chargeback)
+    //   - buyerEmail: string (e-mail normalizado)
+    //   - uid: string | null (null até vincular no login com e-mail verificado)
+    //
+    // Collection: pendingPurchases (compras aguardando vínculo com o uid)
+    // Document ID: e-mail normalizado (lowercase, trim)
+    // Fields:
+    //   - email: string
+    //   - purchaseIds: string[] (ids de purchases aguardando vínculo)
+    //
+    // Collection: entitlements (VISÃO DERIVADA do direito — recalculada a
+    // cada evento a partir das compras ativas; vitalício vence anual, que
+    // vence gratuito; só o servidor escreve)
+    // Document ID: uid
+    // Fields:
+    //   - product: string (free/founder-lifetime/annual/monthly)
+    //   - status: string (active/inactive)
+    //   - source: string (hotmart/kiwify/manual/migration/none)
+    //   - sourceRef: string (id da compra que sustenta o direito)
+    //   - grantedAt: timestamp
+    //   - expiresAt: timestamp | null (null = vitalício)
+    //   - aiQuotaMonthly: number
+    //   - aiUsedThisPeriod: number
+    //   - aiPeriodStart: timestamp
+    //   - purchaseIds: string[] (compras ativas que sustentam o direito)
+    //   - updatedAt: timestamp
+    //   - updatedBy: string (webhook:hotmart/webhook:kiwify/admin:<uid>/migration)
+    //
     // ===============================================================
 
     // ===============================================================
@@ -91,9 +130,11 @@ service cloud.firestore {
     }
 
     function isAdmin() {
+      // Admin = campo role == 'admin' no documento do usuário.
+      // O e-mail do dono NÃO fica fixo no código: para dar acesso de admin,
+      // basta gravar role: 'admin' no documento users/{uid} (via Console).
       return isAuthenticated() &&
-        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
-          (request.auth.token.email == "dashfire@gmail.com" && request.auth.token.email_verified == true));
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
     function isValidEmail(email) {
@@ -129,7 +170,8 @@ service cloud.firestore {
              (!('ultimoAcesso' in data) || data.ultimoAcesso is number) &&
              (!('tempoUso' in data) || data.tempoUso is number) &&
              (!('online' in data) || data.online is bool) &&
-             (!('premium' in data) || data.premium is bool);
+             (!('premium' in data) || data.premium is bool) &&
+             (!('role' in data) || data.role in ['admin', 'user']);
     }
 
     function isValidAsset(data) {
@@ -191,15 +233,35 @@ service cloud.firestore {
 
     match /b3_assets/{ticker} {
       allow read: if true;
-      allow create, update: if isAuthenticated() && isValidB3Asset(request.resource.data);
+      // Catálogo compartilhado (autocomplete de todos os usuários): só admin
+      // grava, para ninguém poluir o catálogo dos outros com ticker falso.
+      // O cliente continua tentando salvar ativos descobertos, mas ignora a
+      // negação (o ativo fica só no cache em memória) — ver assetService.
+      allow create, update: if isAdmin() && isValidB3Asset(request.resource.data);
       allow delete: if isAdmin();
     }
 
     match /users/{userId} {
       allow get: if isOwner(userId) || isAdmin();
-      allow list: if isAuthenticated();
-      allow create: if isOwner(userId) && isValidUser(request.resource.data);
-      allow update: if (isOwner(userId) || isAdmin()) && isValidUser(request.resource.data);
+      // CORREÇÃO: antes qualquer usuário logado podia LISTAR todos os
+      // usuários (nomes e e-mails). Agora só admin lista.
+      allow list: if isAdmin();
+      // CORREÇÃO (Etapa 3): o cliente NÃO pode se dar cargo nem Premium.
+      // Antes, isValidUser aceitava role/premium e o update do dono não
+      // distinguia — qualquer usuário logado podia gravar role: 'admin'
+      // (virava admin) ou premium: true (liberava a IA) no próprio perfil.
+      // - create do dono: premium só false/ausente, role só 'user'/ausente.
+      //   (O app cria o perfil no 1º login com premium: false — ver Layout.)
+      // - update do dono: não pode ALTERAR role/premium (diff com o doc
+      //   atual); os demais campos continuam livres.
+      // - admin pode gravar role/premium (ativação manual de Premium e de
+      //   admin). Escrever pelo Console do Firebase ignora as regras.
+      allow create: if isOwner(userId) && isValidUser(request.resource.data)
+        && (!('premium' in request.resource.data) || request.resource.data.premium == false)
+        && (!('role' in request.resource.data) || request.resource.data.role == 'user');
+      allow update: if isAdmin() && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'premium']);
       allow delete: if isAdmin();
 
       match /assets/{assetId} {
@@ -237,6 +299,31 @@ service cloud.firestore {
                     request.resource.data.userId == request.auth.uid &&
                     request.resource.data.evento is string &&
                     request.resource.data.timestamp == request.time;
+    }
+
+    // ===============================================================
+    // Compras e entitlements — só o servidor (Admin SDK) escreve.
+    // O Admin SDK ignora as regras; o cliente NUNCA escreve aqui.
+    // O cliente só LÊ o próprio entitlements/{uid} (para exibir o plano);
+    // a trilha de eventos é só do servidor. Ver docs/entitlements.md.
+    // ===============================================================
+
+    match /purchases/{purchaseId} {
+      allow read, write: if false;
+    }
+
+    match /pendingPurchases/{email} {
+      allow read, write: if false;
+    }
+
+    match /entitlements/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+
+      match /events/{eventId} {
+        allow read, write: if false;
+      }
     }
 
     // Default deny
