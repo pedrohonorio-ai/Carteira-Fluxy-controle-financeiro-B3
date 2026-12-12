@@ -150,7 +150,9 @@ export const assetService = {
     try {
       await setDoc(doc(db, 'b3_assets', asset.ticker), asset);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `b3_assets/${asset.ticker}`);
+      // Catálogo compartilhado: só admin grava (regras do Firestore).
+      // Usuário comum ignora a negação — o ativo continua no cache em memória.
+      console.warn(`Não foi possível salvar ${asset.ticker} no catálogo compartilhado:`, error);
     }
   },
 
