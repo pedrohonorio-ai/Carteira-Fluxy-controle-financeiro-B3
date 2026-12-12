@@ -3,15 +3,20 @@ import { Layout } from './components/Layout';
 import { Dashboard } from './components/Dashboard';
 import { Portfolio } from './components/Portfolio';
 import { Dividends } from './components/Dividends';
+import { Goals } from './components/Goals';
+import { TaxPanel } from './components/TaxPanel';
 import { Transactions } from './components/Transactions';
+import { ImportExport } from './components/ImportExport';
 import { BlockchainAudit } from './components/BlockchainAudit';
 import { AdminPanel } from './components/AdminPanel';
 import { Support } from './components/Support';
+import { Legal } from './components/Legal';
 import { portfolioService } from './services/portfolioService';
 import { auth, isFirebaseConfigured } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Asset, Transaction, Dividend } from './types';
 import { assetService } from './services/assetService';
+import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import { ShieldAlert, Settings, ExternalLink, Lock, RefreshCw } from 'lucide-react';
 
 export default function App() {
@@ -22,8 +27,9 @@ export default function App() {
   const [userStats, setUserStats] = useState({ online: 0, ativos: 0, inativos: 0 });
   const [isLoading, setIsLoading] = useState(true);
   const [manualKey, setManualKey] = useState('');
-
-  const isAdmin = auth.currentUser?.email === 'dashfire@gmail.com';
+  // Admin = role 'admin' no perfil do usuário (Firestore). O e-mail do dono
+  // não fica fixo no código — ver src/types.ts (UserProfile.role).
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const handleSaveKey = () => {
     if (manualKey.trim()) {
@@ -48,7 +54,7 @@ export default function App() {
     let unsubDividends: () => void = () => {};
     let unsubStats: () => void = () => {};
 
-    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       // Cleanup previous subscriptions if they exist
       unsubAssets();
       unsubTransactions();
@@ -59,10 +65,19 @@ export default function App() {
         // Pre-load B3 assets for autocomplete when authenticated
         assetService.loadAssets();
 
+        // Papel do usuário (admin vê o painel e as estatísticas globais)
+        const profile = await portfolioService.getUserProfile(user.uid).catch(() => null);
+        const admin = profile?.role === 'admin';
+        setIsAdmin(admin);
+
         unsubAssets = portfolioService.subscribeToAssets(user.uid, setAssets);
         unsubTransactions = portfolioService.subscribeToTransactions(user.uid, setTransactions);
         unsubDividends = portfolioService.subscribeToDividends(user.uid, setDividends);
-        unsubStats = portfolioService.subscribeToUserStats(setUserStats);
+        // Estatísticas globais listam TODOS os usuários: só admin pode
+        // assinar (regras do Firestore negam a listagem para os demais).
+        if (admin) {
+          unsubStats = portfolioService.subscribeToUserStats(setUserStats);
+        }
         
         // Update online status
         portfolioService.updateUserStatus(user.uid, true);
@@ -78,6 +93,7 @@ export default function App() {
         setAssets([]);
         setTransactions([]);
         setDividends([]);
+        setIsAdmin(false);
         setIsLoading(false);
       }
     });
@@ -184,7 +200,9 @@ export default function App() {
   }
 
   return (
-    <Layout activeTab={activeTab} setActiveTab={setActiveTab}>
+    <>
+      <PwaUpdateBanner />
+      <Layout activeTab={activeTab} setActiveTab={setActiveTab}>
       {activeTab === 'dashboard' && (
         <Dashboard 
           assets={assets} 
@@ -196,9 +214,17 @@ export default function App() {
       )}
       {activeTab === 'portfolio' && <Portfolio assets={assets} dividends={dividends} transactions={transactions} />}
       {activeTab === 'transactions' && <Transactions transactions={transactions} />}
-      {activeTab === 'dividends' && <Dividends assets={assets} dividends={dividends} />}
+      {activeTab === 'importar' && (
+        <ImportExport assets={assets} transactions={transactions} dividends={dividends} />
+      )}
+      {activeTab === 'dividends' && <Dividends assets={assets} dividends={dividends} transactions={transactions} />}
+      {activeTab === 'metas' && <Goals assets={assets} />}
+      {activeTab === 'impostos' && (
+        <TaxPanel assets={assets} transactions={transactions} dividends={dividends} />
+      )}
       {activeTab === 'blockchain' && <BlockchainAudit assets={assets} transactions={transactions} />}
       {activeTab === 'support' && <Support />}
+      {activeTab === 'legal' && <Legal />}
       {activeTab === 'admin' && isAdmin && (
         <AdminPanel 
           assets={assets} 
@@ -207,6 +233,7 @@ export default function App() {
           userStats={userStats}
         />
       )}
-    </Layout>
+      </Layout>
+    </>
   );
 }
