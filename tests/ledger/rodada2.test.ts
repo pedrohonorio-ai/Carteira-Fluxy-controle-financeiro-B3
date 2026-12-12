@@ -212,7 +212,7 @@ describe('salário de dividendos — fluxo, resumo, projeção e meta', () => {
     expect(s.currentMonthRecebido).toBe(36);
     expect(s.currentMonthAnunciado).toBe(0);
     expect(s.last12Recebido).toBe(50 + 200 + 36);
-    expect(s.monthlyAverage12).toBeCloseTo(286 / 12);
+    expect(s.monthlyAverage12).toBeCloseTo(286 / s.historyMonths); // média ÷ meses reais de histórico
     expect(s.nextPayments.map((e) => e.id)).toEqual(['d3']);
   });
 

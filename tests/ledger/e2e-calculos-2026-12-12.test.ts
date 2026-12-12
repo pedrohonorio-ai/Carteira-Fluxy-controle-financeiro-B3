@@ -105,7 +105,7 @@ describe('salário de dividendos: média, projeção e aviso de histórico curto
     expect(p.warning).toBeNull();
   });
 
-  it('histórico curto (nov+dez = 636,29): média 53,02 COM aviso e projeção sinalizada', () => {
+  it('histórico curto (nov+dez = 636,29): média 318,15 (÷2 meses reais) COM aviso e projeção sinalizada', () => {
     const divs: IncomeDividendLike[] = [
       { symbol: 'MXRF11', amount: 300, amountPerShare: 3, quantity: 100, date: '2026-11-15', type: 'RENDIMENTO', status: 'PAID', source: 'b3-movimentacao' },
       { symbol: 'MXRF11', amount: 336.29, amountPerShare: 3.3629, quantity: 100, date: '2026-12-10', type: 'RENDIMENTO', status: 'PAID', source: 'b3-movimentacao' },
@@ -113,7 +113,7 @@ describe('salário de dividendos: média, projeção e aviso de histórico curto
     const txs = [{ symbol: 'MXRF11', type: 'BUY' as const, quantity: 100, date: '2026-10-01' }];
     const s = incomeSummary(buildIncomeEvents(divs, txs, '2026-12-12'), '2026-12-12');
     expect(s.last12Recebido).toBeCloseTo(636.29, 2);
-    expect(s.monthlyAverage12).toBeCloseTo(53.02, 2);
+    expect(s.monthlyAverage12).toBeCloseTo(318.15, 2);
     expect(s.hasFull12MonthHistory).toBe(false);
     expect(s.warning).toMatch(/Histórico de apenas 2 meses/);
     const p = projectNext12Months(divs, txs, '2026-12-12');
@@ -140,7 +140,7 @@ describe('salário de dividendos: média, projeção e aviso de histórico curto
   });
 });
 
-describe('abertura sem custo real: XIRR/YoC/DY = base incompleta, sem número', () => {
+describe('abertura do consolidado: base de referência, %/yield desde a abertura (12/12)', () => {
   // Consolidado só traz fechamento (R$ 30) — não é custo. Provento de
   // R$ 120 depois da abertura e avaliação 13 meses depois: antes isto
   // gerava YoC 4% e XIRR +13,09% como se o fechamento fosse aporte.
@@ -159,37 +159,39 @@ describe('abertura sem custo real: XIRR/YoC/DY = base incompleta, sem número', 
     expect(plan.rows[0]!.costBasisKnown).toBe(false);
   });
 
-  it('base incompleta e os três percentuais vêm null com aviso', () => {
+  it('base de referência completa: YoC/DY/XIRR calculam desde a abertura, rotulados', () => {
     const base = assessDividendBase({ dividends: divs, transactions: plan.transactions, today: '2026-12-31' });
-    expect(base.complete).toBe(false);
-    expect(base.reasons.join(' ')).toMatch(/sem custo real/);
-    expect(base.warning).toMatch(/Base incompleta/);
+    expect(base.complete).toBe(true);
+    expect(base.referenceBasis).toBe(true);
+    expect(base.openingDate).toBe('2025-11-30');
+    expect(base.warning).toMatch(/desde a abertura/);
 
     const yoc = yieldOnCost({ dividends: divs, transactions: plan.transactions, totalCost: 3000, today: '2026-12-31' });
-    expect(yoc.pct).toBeNull();
-    expect(yoc.received12m).toBe(120); // o fato continua visível
+    expect(yoc.pct).toBeCloseTo(4, 6); // 120 ÷ 3.000 (valor de abertura)
+    expect(yoc.received12m).toBe(120);
+    expect(yoc.warning).toMatch(/abertura/);
 
     const dy = dividendYield12m({ dividends: divs, transactions: plan.transactions, currentPrice: 33, today: '2026-12-31', symbol: 'PETR4' });
-    expect(dy.pct).toBeNull();
-    expect(dy.warning).toMatch(/Base incompleta|sem custo real/);
+    expect(dy.pct).toBeCloseTo((1.2 / 33) * 100, 6);
 
     const perf = portfolioPerformance({
       transactions: plan.transactions, dividends: divs, terminalValue: 3300, asOf: '2026-12-31',
     });
-    expect(perf.status).toBe('incomplete');
-    expect(perf.xirrAnnualPct).toBeNull();
-    expect(perf.resultPctOnIn).toBeNull();
-    expect(perf.warnings.join(' ')).toMatch(/sem custo real/);
+    expect(perf.complete).toBe(true);
+    expect(perf.xirrAnnualPct).not.toBeNull();
+    expect(perf.resultPctOnIn).toBeCloseTo(((3300 + 120 - 3000) / 3000) * 100, 6);
+    expect(perf.warnings.join(' ')).toMatch(/desde a abertura/);
   });
 
-  it('abertura legada (importKey b3-abertura sem flag) também é sem custo real', () => {
+  it('abertura legada (importKey b3-abertura sem flag) também é base de referência', () => {
     const legacy = [{
       symbol: 'PETR4', type: 'BUY' as const, quantity: 100, price: 30,
       date: '2025-11-30', source: 'b3-consolidado', eventType: 'TRANSFER_IN',
       importKey: 'b3-abertura:PETR4:2025-11-30',
     }];
     const base = assessDividendBase({ dividends: divs, transactions: legacy, today: '2026-12-31' });
-    expect(base.complete).toBe(false);
+    expect(base.complete).toBe(true);
+    expect(base.referenceBasis).toBe(true);
   });
 
   it('com preço médio real informado (R$ 25): YoC 4,8%, DY 3,64% e XIRR calculam', () => {
