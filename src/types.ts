@@ -60,6 +60,8 @@ export interface Asset {
   currentPrice: number;
   /** true = última busca não trouxe cotação; currentPrice é referência (custo), lucro não é zero — é desconhecido. */
   quoteMissing?: boolean;
+  /** ISO da última cotação REAL recebida (não muda em sync sem preço). */
+  lastQuoteAt?: string | null;
   lastUpdated: string;
   acquisitionDate?: string;
   yieldOnCost?: number;
