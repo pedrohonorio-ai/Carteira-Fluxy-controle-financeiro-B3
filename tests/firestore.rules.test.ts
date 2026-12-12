@@ -195,6 +195,20 @@ describe('fluxo normal não quebrou', () => {
     expect(snap.data()?.displayName).toBe('Alice Silva');
   });
 
+  test("1º login sem foto do Google: photoURL '' (fallback do Layout) é aceito", async () => {
+    const db = testEnv.authenticatedContext('dave', { email: 'dave@exemplo.com' }).firestore();
+    await assertSucceeds(
+      setDoc(doc(db, 'users/dave'), validProfile('dave', { premium: false, photoURL: '' })),
+    );
+  });
+
+  test('usuário comum NÃO lê ativos/transações de outro usuário', async () => {
+    const db = testEnv.authenticatedContext('alice', { email: 'alice@exemplo.com' }).firestore();
+    await assertFails(getDocs(collection(db, 'users/admin1/assets')));
+    await assertFails(getDocs(collection(db, 'users/admin1/transactions')));
+    await assertFails(getDocs(collection(db, 'users/admin1/dividends')));
+  });
+
   test('usuário comum NÃO lê o perfil de outro usuário', async () => {
     const db = testEnv.authenticatedContext('alice', { email: 'alice@exemplo.com' }).firestore();
     await assertFails(getDoc(doc(db, 'users/admin1')));
