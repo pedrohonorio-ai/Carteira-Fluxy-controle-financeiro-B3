@@ -482,6 +482,8 @@ export const portfolioService = {
         currentPrice,
         acquisitionDate,
         lastUpdated: existingAsset?.lastUpdated || new Date().toISOString(),
+        quoteMissing: existingAsset?.quoteMissing ?? false,
+        lastQuoteAt: existingAsset?.lastQuoteAt ?? null,
         yieldOnCost,
         dividendYield,
         totalDividends,
@@ -551,7 +553,7 @@ export const portfolioService = {
 
   async updateAssetPrices(
     uid: string,
-    prices: { symbol: string, price: number }[],
+    prices: { symbol: string, price: number, updatedAt?: string | null }[],
     missingSymbols: string[] = [],
   ) {
     const assetsPath = `users/${uid}/assets`;
@@ -567,11 +569,13 @@ export const portfolioService = {
           await updateDoc(doc(db, assetsPath, assetDoc.id), {
             currentPrice: priceUpdate.price,
             quoteMissing: false,
+            lastQuoteAt: priceUpdate.updatedAt || new Date().toISOString(),
             lastUpdated: new Date().toISOString()
           });
         } else if (missingSymbols.includes(assetData.symbol.toUpperCase())) {
-          // Sem cotação na fonte: sinalizar — o preço salvo (custo) não
-          // pode fingir lucro zero na tela.
+          // Sem cotação nova: sinalizar SEM apagar currentPrice/
+          // lastQuoteAt — a tela usa a última cotação, rotulada com a
+          // data, em posição, lucro e total (consistente).
           await updateDoc(doc(db, assetsPath, assetDoc.id), { quoteMissing: true });
         }
       }
@@ -623,8 +627,7 @@ export const portfolioService = {
         if (indicatorUpdate) {
           await updateDoc(doc(db, assetsPath, assetDoc.id), {
             indicators: indicatorUpdate.indicators,
-            checklist: indicatorUpdate.checklist || null,
-            lastUpdated: new Date().toISOString()
+            checklist: indicatorUpdate.checklist || null
           });
         }
       }

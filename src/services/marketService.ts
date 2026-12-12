@@ -65,11 +65,11 @@ interface QuoteResponse {
 const quotesCache = new Map<string, { at: number; data: QuoteResponse[] }>();
 const QUOTES_CLIENT_TTL_MS = 60_000;
 
-async function fetchQuotes(assets: Asset[]): Promise<QuoteResponse[]> {
+async function fetchQuotes(assets: Asset[], force = false): Promise<QuoteResponse[]> {
   if (assets.length === 0) return [];
   const symbols = [...new Set(assets.map((a) => a.symbol.toUpperCase()))].join(",");
   const cached = quotesCache.get(symbols);
-  if (cached && Date.now() - cached.at < QUOTES_CLIENT_TTL_MS) return cached.data;
+  if (!force && cached && Date.now() - cached.at < QUOTES_CLIENT_TTL_MS) return cached.data;
   try {
     const res = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(symbols)}`, {
       headers: await authHeaders(),
@@ -89,7 +89,7 @@ async function fetchQuotes(assets: Asset[]): Promise<QuoteResponse[]> {
 
 export const marketService = {
   /** Preço atual de cada ativo (brapi.dev). */
-  async fetchCurrentPrices(assets: Asset[]): Promise<{ symbol: string; price: number }[]> {
+  async fetchCurrentPrices(assets: Asset[]): Promise<{ symbol: string; price: number; updatedAt?: string | null }[]> {
     return (await this.fetchPricesWithMeta(assets)).prices;
   },
 
@@ -101,16 +101,37 @@ export const marketService = {
    * veio de cache vencido (cota no fim ou fonte fora do ar).
    */
   async fetchPricesWithMeta(assets: Asset[]): Promise<{
-    prices: { symbol: string; price: number }[];
+    prices: { symbol: string; price: number; updatedAt?: string | null }[];
     /** Pedidos que a fonte não cotou (só quando a chamada respondeu). */
     missingSymbols: string[];
     updatedAt: string | null;
     stale: boolean;
   }> {
-    const quotes = await fetchQuotes(assets);
+    let quotes = await fetchQuotes(assets);
+    // Retry dos que faltaram (MXRF11/DCRA11 voltavam sem preço em lote
+    // por 429/timeout da fonte): 1 nova tentativa só deles, após pausa,
+    // furando o cache do cliente. Quem continuar faltando fica
+    // quoteMissing com a última cotação salva rotulada.
+    const pricedOnce = new Set(
+      quotes.filter((q) => typeof q.price === "number" && (q.price as number) > 0)
+        .map((q) => q.symbol.toUpperCase()),
+    );
+    const missingAssets = assets.filter((a) => !pricedOnce.has(a.symbol.toUpperCase()));
+    if (quotes.length > 0 && missingAssets.length > 0 && missingAssets.length < assets.length) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const retry = await fetchQuotes(missingAssets, true).catch(() => [] as QuoteResponse[]);
+      const bySymbol = new Map(quotes.map((q) => [q.symbol.toUpperCase(), q]));
+      for (const q of retry) {
+        const prev = bySymbol.get(q.symbol.toUpperCase());
+        if (!prev || (typeof q.price === "number" && (q.price as number) > 0)) {
+          bySymbol.set(q.symbol.toUpperCase(), q);
+        }
+      }
+      quotes = [...bySymbol.values()];
+    }
     const prices = quotes
       .filter((q) => typeof q.price === "number" && (q.price as number) > 0)
-      .map((q) => ({ symbol: q.symbol, price: q.price as number }));
+      .map((q) => ({ symbol: q.symbol, price: q.price as number, updatedAt: q.updatedAt ?? null }));
     const priced = new Set(prices.map((p) => p.symbol.toUpperCase()));
     const missingSymbols =
       quotes.length === 0
