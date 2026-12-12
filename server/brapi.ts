@@ -265,17 +265,23 @@ async function fetchQuoteRaw(symbol: string): Promise<CachedResult<any> | null> 
     `/quote/${encodeURIComponent(symbol)}?modules=defaultKeyStatistics,financialData,summaryProfile`,
   );
   let result = data?.results?.[0] ?? null;
-  if (!result || pickQuotePrice(result) == null) {
-    // Retry sem módulos: a chamada pesada falha/429 em lote (23 ativos
-    // sequenciais estouravam o tempo e 8 voltavam sem cotação, incl.
-    // HGLG11) — a simples costuma responder e traz o preço.
+  // Retry sem módulos, até 3 tentativas com pausa crescente: a chamada
+  // pesada falha/429 em lote (concorrência 4 × plano gratuito) e
+  // tickers como MXRF11/DCRA11 voltavam sem preço — a simples, com
+  // respiro, costuma responder.
+  for (let attempt = 0; attempt < 3 && (!result || pickQuotePrice(result) == null); attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 700 * attempt));
     data = await brapiFetch(`/quote/${encodeURIComponent(symbol)}`);
     result = data?.results?.[0] ?? result;
   }
-  if (!result) {
-    // Falha de rede/cota: se houver cache vencido, serve ele (stale).
+  if (!result || pickQuotePrice(result) == null) {
+    // Sem preço: NÃO cachear (cachear o vazio prendia o ticker sem
+    // cotação por 20 min). Cache vencido COM preço serve stale.
     const stale = cache.get(key);
-    return stale ? { data: stale.data, fetchedAt: stale.fetchedAt, stale: true } : null;
+    if (stale && pickQuotePrice(stale.data) != null) {
+      return { data: stale.data, fetchedAt: stale.fetchedAt, stale: true };
+    }
+    return result ? { data: result, fetchedAt: Date.now(), stale: false } : null;
   }
   setCached(key, result, QUOTES_TTL_MS);
   return { data: result, fetchedAt: Date.now(), stale: false };
