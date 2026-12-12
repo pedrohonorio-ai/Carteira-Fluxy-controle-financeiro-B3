@@ -35,7 +35,7 @@ import {
   yieldOnCost,
 } from '../lib/ledger/income';
 import { todayInSaoPaulo } from '../lib/ledger/performance';
-import { formatBRL, formatDateOnly, formatNumber2, formatPct2 } from '../lib/utils';
+import { formatBRL, formatDateOnly, formatNumber2, formatPct2, roundMoney } from '../lib/utils';
 
 interface PortfolioProps {
   assets: Asset[];
@@ -92,14 +92,14 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
   // YoC de base parcial, ex. ~52%).
   const today = todayInSaoPaulo();
   const safeQty = (a: Asset) => (Number.isFinite(a.quantity) && a.quantity > 0 ? a.quantity : 0);
-  const totalCostAll = assets.reduce(
-    (acc, a) => acc + Math.max(0, safeQty(a) * (Number.isFinite(a.averagePrice) ? a.averagePrice : 0)),
+  const totalCostAll = roundMoney(assets.reduce(
+    (acc, a) => acc + roundMoney(Math.max(0, safeQty(a) * (Number.isFinite(a.averagePrice) ? a.averagePrice : 0))),
     0,
-  );
-  const totalValueAll = assets.reduce(
-    (acc, a) => acc + safeQty(a) * (Number.isFinite(a.currentPrice) && a.currentPrice > 0 ? a.currentPrice : 0),
+  ));
+  const totalValueAll = roundMoney(assets.reduce(
+    (acc, a) => acc + roundMoney(safeQty(a) * (Number.isFinite(a.currentPrice) && a.currentPrice > 0 ? a.currentPrice : 0)),
     0,
-  );
+  ));
   const baseAssessment = assessDividendBase({ dividends, transactions, today });
   const portfolioYoc = yieldOnCost({ dividends, transactions, totalCost: totalCostAll, today });
   const receivedBySymbol = new Map<string, number>();
@@ -331,9 +331,9 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
         {filteredAssets.map((asset, i) => {
           const qty = safeQty(asset);
-          const totalValue = qty * (Number.isFinite(asset.currentPrice) && asset.currentPrice > 0 ? asset.currentPrice : 0);
-          const totalCost = Math.max(0, qty * (Number.isFinite(asset.averagePrice) ? asset.averagePrice : 0));
-          const profit = totalValue - totalCost;
+          const totalValue = roundMoney(qty * (Number.isFinite(asset.currentPrice) && asset.currentPrice > 0 ? asset.currentPrice : 0));
+          const totalCost = roundMoney(Math.max(0, qty * (Number.isFinite(asset.averagePrice) ? asset.averagePrice : 0)));
+          const profit = roundMoney(totalValue - totalCost);
 
           // Proventos recebidos do ativo: soma do amount (total), sem
           // dupla multiplicação; YoC local só com base completa/12m.
@@ -364,7 +364,7 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
             today,
           });
           const profitPercent =
-            assetBase.complete && !asset.quoteMissing
+            assetBase.complete && asset.currentPrice > 0
               ? safePercent(profit, totalCost)
               : null;
           const isOversold = oversoldSymbols.has(asset.symbol.toUpperCase());
@@ -413,7 +413,7 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
 
               {asset.quoteMissing && (
                 <p className="mb-6 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[11px] font-bold text-amber-400 relative z-10">
-                  Sem cotação na fonte na última atualização — posição mostrada pelo custo; lucro/prejuízo desconhecido (não é zero).
+                  Sem cotação nova na fonte — usando a última cotação salva{asset.lastQuoteAt ? ` de ${formatDateOnly(asset.lastQuoteAt)}` : ''} ({formatBRL(asset.currentPrice)}); posição e lucro abaixo são dessa data.
                 </p>
               )}
               {isOversold && (
@@ -432,7 +432,8 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                 </div>
                 <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Preço Atual</p>
-                  <p className="text-base font-black text-white tracking-tight">{asset.quoteMissing ? 'sem cotação' : formatBRL(asset.currentPrice)}</p>
+                  <p className="text-base font-black text-white tracking-tight">{formatBRL(asset.currentPrice)}</p>
+                  {asset.quoteMissing && <p className="text-[9px] font-bold text-amber-400">última cotação{asset.lastQuoteAt ? ` · ${formatDateOnly(asset.lastQuoteAt)}` : ''}</p>}
                 </div>
                 <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Total Proventos</p>
@@ -548,10 +549,10 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Lucro/Prejuízo</p>
                   <div className="flex items-center justify-end gap-1.5 font-black text-base">
                     {profit >= 0 ? <ArrowUpRight size={18} /> : <ArrowDownRight size={18} />}
-                    <span>{profitPercent != null ? formatPct2(profitPercent) : asset.quoteMissing ? 'sem cotação' : '—'}</span>
+                    <span>{profitPercent != null ? formatPct2(profitPercent) : '—'}</span>
                   </div>
                   <p className="text-xs font-black opacity-80">
-                    {asset.quoteMissing ? '—' : `${profit >= 0 ? '+' : ''}${formatBRL(profit)}`}
+                    {`${profit >= 0 ? '+' : ''}${formatBRL(profit)}`}{asset.quoteMissing ? ' (última cotação)' : ''}
                   </p>
                 </div>
               </div>

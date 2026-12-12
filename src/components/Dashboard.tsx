@@ -46,10 +46,11 @@ import {
   last12MonthsWindow,
   safePercent,
   sumAnnouncedDividends,
+  weightedDividendYield,
   yieldOnCost,
 } from '../lib/ledger/income';
 import { marketStatus as computeMarketStatus } from '../lib/marketHours';
-import { formatBRL, formatDateOnly, formatNumber2, formatPct2 } from '../lib/utils';
+import { formatBRL, formatDateOnly, formatNumber2, formatPct2, roundMoney } from '../lib/utils';
 import { geminiService } from '../services/geminiService';
 import { marketService } from '../services/marketService';
 import { portfolioService } from '../services/portfolioService';
@@ -72,6 +73,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
   const [isIntegrityOk, setIsIntegrityOk] = useState<boolean | null>(null);
   const [isRepairing, setIsRepairing] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  // Etapa atual do sync: enquanto roda, os valores na tela são
+  // PARCIAIS (preços já gravaram, proventos/recálculo não) — banner
+  // avisa e os cards esmaecem, nunca parecer resultado final.
+  const [syncPhase, setSyncPhase] = useState<string | null>(null);
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
   const [dividendAnalysis, setDividendAnalysis] = useState<string>('');
   const [isAnalyzingDividends, setIsAnalyzingDividends] = useState(false);
@@ -138,15 +143,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
   const calc = useMemo(() => {
     const today = todayInSaoPaulo();
     const clampQty = (a: Asset) => (Number.isFinite(a.quantity) && a.quantity > 0 ? a.quantity : 0);
-    const totalInvested = assets.reduce(
-      (acc, a) => acc + Math.max(0, clampQty(a) * (Number.isFinite(a.averagePrice) ? a.averagePrice : 0)),
+    // Centavos: cada posição arredondada antes de somar — total, lucro
+    // e composição fecham com o exibido (sem divergir 1 centavo).
+    const totalInvested = roundMoney(assets.reduce(
+      (acc, a) => acc + roundMoney(Math.max(0, clampQty(a) * (Number.isFinite(a.averagePrice) ? a.averagePrice : 0))),
       0,
-    );
-    const currentValue = assets.reduce(
-      (acc, a) => acc + clampQty(a) * (Number.isFinite(a.currentPrice) && a.currentPrice > 0 ? a.currentPrice : 0),
+    ));
+    const currentValue = roundMoney(assets.reduce(
+      (acc, a) => acc + roundMoney(clampQty(a) * (Number.isFinite(a.currentPrice) && a.currentPrice > 0 ? a.currentPrice : 0)),
       0,
-    );
-    const totalProfit = currentValue - totalInvested;
+    ));
+    const totalProfit = roundMoney(currentValue - totalInvested);
     const base = assessDividendBase({ dividends, transactions, today });
     // % de lucro só com base completa: abertura pelo fechamento/posição
     // parcial faria o % medir variação desde a referência, não lucro.
@@ -170,26 +177,20 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
 
     const safePrice = (a: Asset) =>
       Number.isFinite(a.currentPrice) && a.currentPrice > 0 ? a.currentPrice : 0;
-    const totalStocks = assets.filter(a => a.type === 'STOCK').reduce((acc, a) => acc + clampQty(a) * safePrice(a), 0);
-    const totalFIIs = assets.filter(a => a.type === 'FII').reduce((acc, a) => acc + clampQty(a) * safePrice(a), 0);
+    const totalStocks = roundMoney(assets.filter(a => a.type === 'STOCK').reduce((acc, a) => acc + roundMoney(clampQty(a) * safePrice(a)), 0));
+    const totalFIIs = roundMoney(assets.filter(a => a.type === 'FII').reduce((acc, a) => acc + roundMoney(clampQty(a) * safePrice(a)), 0));
 
-    // DY médio ponderado da carteira: só com base completa, 12 meses de
-    // histórico e DY conhecido cobrindo (quase) todo o valor atual —
-    // renormalizar sobre 1 de 26 ativos chamava o DY dele de DY da
-    // carteira. Sem cobertura, "base incompleta", sem número.
-    const withDy = assets.filter(
-      (a) => clampQty(a) > 0 && safePrice(a) > 0 && Number.isFinite(a.dividendYield),
+    // DY médio ponderado pelo valor: DY de mercado (indicators.dy);
+    // fallback só o DY próprio > 0 (0 gravado = sentinela "sem base",
+    // ponderá-lo exibia 0,00%). Cobertura parcial é rotulada no card.
+    const dyCalc = weightedDividendYield(
+      assets.map((a) => ({
+        quantity: clampQty(a),
+        currentPrice: safePrice(a),
+        dy: a.indicators?.dy ?? (a.dividendYield && a.dividendYield > 0 ? a.dividendYield : null),
+      })),
     );
-    const dyValue = withDy.reduce((acc, a) => acc + clampQty(a) * safePrice(a), 0);
-    const avgDividendYield =
-      base.complete &&
-      currentValue > 0 &&
-      dyValue >= currentValue * 0.99
-        ? withDy.reduce(
-            (acc, a) => acc + (a.dividendYield as number) * ((clampQty(a) * safePrice(a)) / dyValue),
-            0,
-          )
-        : null;
+    const avgDividendYield = dyCalc.pct;
 
     const summary: PortfolioSummary = {
       totalInvested,
@@ -206,7 +207,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
       totalStocks,
       totalFIIs,
     };
-    return { summary, base, yoc, profitPercentage, received12m, announcedToReceive, today };
+    return { summary, base, yoc, profitPercentage, received12m, announcedToReceive, today, dyCoverage: dyCalc.coverage };
   }, [assets, dividends, transactions]);
   const summary = calc.summary;
 
@@ -263,11 +264,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     isCurrency: boolean; isPercentage: boolean; trend?: number;
     display?: string; note?: string;
   }> = [
-    { label: manualTotal > 0 ? 'Patrimônio Total (incl. outros ativos)' : 'Patrimônio Total', value: summary.currentValue + manualTotal, icon: Wallet, color: 'bg-emerald-500', isCurrency: true, isPercentage: false, note: assets.some((a) => a.quoteMissing) ? `${assets.filter((a) => a.quoteMissing).length} sem cotação (valor pelo custo)` : undefined },
+    { label: manualTotal > 0 ? 'Patrimônio Total (incl. outros ativos)' : 'Patrimônio Total', value: summary.currentValue + manualTotal, icon: Wallet, color: 'bg-emerald-500', isCurrency: true, isPercentage: false, note: assets.some((a) => a.quoteMissing) ? `${assets.filter((a) => a.quoteMissing).length} sem cotação nova (última cotação salva)` : undefined },
     { label: 'Lucro/Prejuízo', value: summary.totalProfit, icon: summary.totalProfit >= 0 ? ArrowUpRight : ArrowDownRight, color: summary.totalProfit >= 0 ? 'bg-emerald-500' : 'bg-red-500', trend: calc.profitPercentage ?? undefined, isCurrency: true, isPercentage: false, note: calc.profitPercentage == null ? (calc.base.complete ? 'sem custo registrado' : 'base incompleta — % não calculado') : calc.base.referenceBasis ? 'desde a abertura do consolidado' : undefined },
     { label: 'Dividendos recebidos (12 meses)', value: calc.received12m, icon: CircleDollarSign, color: 'bg-amber-500', isCurrency: true, isPercentage: false, note: calc.base.hasFull12MonthHistory ? undefined : `histórico de ${calc.base.historyMonths} ${calc.base.historyMonths === 1 ? 'mês' : 'meses'}` },
     { label: 'Yield on Cost (12 meses)', value: summary.avgYieldOnCost ?? 0, icon: BarChartIcon, color: 'bg-emerald-400', isCurrency: false, isPercentage: true, display: summary.avgYieldOnCost == null ? '—' : undefined, note: summary.avgYieldOnCost == null ? 'base incompleta' : calc.base.hasFull12MonthHistory ? (calc.base.referenceBasis ? 'sobre valor de abertura' : undefined) : `período de ${calc.base.historyMonths} ${calc.base.historyMonths === 1 ? 'mês' : 'meses'}, não anualizado` },
-    { label: 'Dividend Yield Médio', value: summary.avgDividendYield ?? 0, icon: TrendingUp, color: 'bg-blue-400', isCurrency: false, isPercentage: true, display: summary.avgDividendYield == null ? '—' : undefined, note: summary.avgDividendYield == null ? 'sem DY p/ a carteira toda' : undefined },
+    { label: 'Dividend Yield Médio', value: summary.avgDividendYield ?? 0, icon: TrendingUp, color: 'bg-blue-400', isCurrency: false, isPercentage: true, display: summary.avgDividendYield == null ? '—' : undefined, note: summary.avgDividendYield == null ? 'sem DY conhecido p/ a carteira' : calc.dyCoverage < 0.99 ? `ponderado · cobre ${formatPct2(calc.dyCoverage * 100)} do valor` : 'ponderado pelo valor' },
     { label: 'Anunciados a receber', value: calc.announcedToReceive, icon: Clock, color: 'bg-blue-500', isCurrency: true, isPercentage: false, note: 'já declarados, ainda não pagos' },
   ];
 
@@ -286,6 +287,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     const uid = user.uid;
     
     setIsSyncing(true);
+    setSyncPhase('buscando cotações');
     try {
       // 1. Update Prices (com carimbo real do servidor p/ "atualizado às")
       const { prices, missingSymbols, updatedAt, stale } = await marketService.fetchPricesWithMeta(assets);
@@ -294,12 +296,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
         setQuotesMeta({ updatedAt, stale });
       }
 
+      setSyncPhase('atualizando indicadores');
       // 2. Update Indicators
       const indicators = await marketService.fetchAssetIndicators(assets);
       if (indicators.length > 0) {
         await portfolioService.updateAssetIndicators(uid, indicators);
       }
 
+      setSyncPhase('sincronizando proventos');
       // 3. Dividendos declarados (brapi.dev) — pagos + anunciados (Silent)
       const predictions = await marketService.fetchDividendsForAssets(assets);
       const formattedPredictions = predictions.map(p => {
@@ -312,12 +316,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
       });
       await portfolioService.syncDividends(uid, formattedPredictions as any);
 
+      setSyncPhase('recalculando posições');
       // 4. Repair Integrity & Recalculate
       await portfolioService.repairIntegrity(uid);
       for (const asset of assets) {
         await portfolioService.recalculateAsset(uid, asset.symbol);
       }
       
+      setSyncPhase('gerando relatórios');
       // 5. Update Reports
       const newReports = await geminiService.fetchAssetReports(assets);
       setMarketReports(newReports);
@@ -339,6 +345,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
       }
     } finally {
       setIsSyncing(false);
+      setSyncPhase(null);
     }
   };
 
@@ -404,7 +411,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
 
   const chartData = assets.map(a => ({
     name: a.symbol,
-    value: a.quantity * a.currentPrice,
+    value: roundMoney(a.quantity * a.currentPrice),
     color: a.type === 'STOCK' ? '#10b981' : '#3b82f6'
   })).sort((a, b) => b.value - a.value).slice(0, 5);
 
@@ -488,6 +495,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
             </button>
           </div>
         </header>
+
+      {isSyncing && (
+        <div className="p-4 bg-blue-500/10 border border-blue-500/30 rounded-2xl flex items-center gap-3" role="status">
+          <RefreshCw size={16} className="text-blue-400 animate-spin shrink-0" />
+          <p className="text-sm font-bold text-blue-300">
+            Sincronizando{syncPhase ? ` — ${syncPhase}` : ''}… Os valores abaixo ainda estão sendo atualizados e não são o resultado final.
+          </p>
+        </div>
+      )}
 
       {/* Resumo mensal IA (rodada 6) — extrato explicado do mês fechado */}
       <MonthlySummary assets={assets} transactions={transactions} dividends={dividends} />
@@ -844,7 +860,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
       )}
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 md:gap-6">
+      <div className={`grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 md:gap-6 transition-opacity ${isSyncing ? 'opacity-50 pointer-events-none' : ''}`} aria-busy={isSyncing}>
         {cards.map((card, i) => (
           <motion.div
             key={card.label}
@@ -966,7 +982,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                   <span className="text-[10px] md:text-xs font-black text-zinc-300 uppercase tracking-widest group-hover/item:text-white transition-colors truncate max-w-[80px] md:max-w-none">{item.name}</span>
                 </div>
                 <span className="text-[9px] md:text-[10px] font-black text-white bg-white/10 px-2 py-1 md:px-3 md:py-1.5 rounded-lg md:rounded-xl">
-                  {summary.currentValue > 0 ? `{formatPct2((item.value / summary.currentValue) * 100)}` : '—'}
+                  {summary.currentValue > 0 ? formatPct2((item.value / summary.currentValue) * 100) : '—'}
                 </span>
               </div>
             ))}
@@ -1118,7 +1134,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       <span className="text-sm font-black text-white">{item.name}</span>
                     </div>
                     <span className="text-sm font-black text-zinc-400">
-                      {summary.currentValue > 0 ? `{formatPct2((item.value / summary.currentValue) * 100)}` : '—'}
+                      {summary.currentValue > 0 ? formatPct2((item.value / summary.currentValue) * 100) : '—'}
                     </span>
                   </div>
                 ))}
