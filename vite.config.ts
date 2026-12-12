@@ -8,7 +8,8 @@ export default defineConfig(({mode}) => {
   return {
     plugins: [react(), tailwindcss()],
     define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+      // A GEMINI_API_KEY NÃO vai para o bundle: a chave do Gemini fica só no
+      // servidor (endpoint /api/ai). Injetá-la aqui a tornava pública.
       'import.meta.env.VITE_FIREBASE_API_KEY': JSON.stringify(env.VITE_FIREBASE_API_KEY || env.FIREBASE_API_KEY),
     },
     resolve: {

@@ -6,3 +6,15 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Deploy de teste na Vercel: função gerada pelo build:api e estado da CLI
+api/index.js
+.vercel/
+
+# Contador mensal da cota brapi (runtime, não versionar)
+.brapi-usage.json
+.brapi-usage.json.tmp
+
+# Backups do Firestore (dados pessoais — nunca versionar)
+backups/
+.vercel
