@@ -19,6 +19,7 @@ import {
   classValues,
   contributionMarkers,
   hasSnapshot,
+  openingPatrimonyPoint,
   patrimonyTotal,
   portfolioPerformance,
   sanitizeSnapshots,
@@ -238,6 +239,18 @@ export const Performance: React.FC<PerformanceProps> = ({
         ? { date: today, total, acoes: values.ACOES, fiis: values.FIIS, outros: values.OUTROS, label: dateLabel(today) }
         : { ...s, label: dateLabel(s.date) },
     );
+    // Ponto da abertura do consolidado: gráfico começa nela, não hoje.
+    const opening = openingPatrimonyPoint(transactions);
+    if (opening && !points.some((pt) => pt.date <= opening.date)) {
+      points.unshift({
+        date: opening.date,
+        total: opening.total,
+        acoes: 0,
+        fiis: 0,
+        outros: 0,
+        label: dateLabel(opening.date),
+      });
+    }
     if (total > 0 && !hasSnapshot(snapshots, today)) {
       points.push({
         date: today,
@@ -249,7 +262,7 @@ export const Performance: React.FC<PerformanceProps> = ({
       });
     }
     return points;
-  }, [snapshots, today, total, values]);
+  }, [snapshots, today, total, values, transactions]);
 
   const markers = useMemo(() => {
     return contributionMarkers(transactions)
@@ -418,9 +431,9 @@ export const Performance: React.FC<PerformanceProps> = ({
         </h3>
         {chartData.length < 2 ? (
           <p className="text-zinc-500 text-sm">
-            O histórico diário começa hoje: a cada dia que você abrir o app, gravamos o
-            patrimônio do dia (ações, FIIs e outros ativos) e o gráfico se forma aqui — sem
-            depender de cotação histórica de terceiros.
+            O gráfico começa na abertura do consolidado (quando importada) e ganha um ponto
+            por dia de acesso: gravamos o patrimônio do dia (ações, FIIs e outros ativos) —
+            sem depender de cotação histórica de terceiros.
           </p>
         ) : (
           <>
@@ -467,7 +480,7 @@ export const Performance: React.FC<PerformanceProps> = ({
               </ResponsiveContainer>
             </div>
             <p className="text-zinc-600 text-[11px]">
-              Um ponto por dia de acesso ({chartData.length} dia(s) registrados; o ponto de hoje
+              Desde a abertura do consolidado + um ponto por dia de acesso ({chartData.length} ponto(s); o de hoje
               acompanha a carteira e os preços atuais).
               {markers.length > 0 && (
                 <>

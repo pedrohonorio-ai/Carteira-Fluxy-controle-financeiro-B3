@@ -13,6 +13,7 @@ import { portfolioService } from '../services/portfolioService';
 import { auth } from '../firebase';
 import { DividendSalary } from './DividendSalary';
 import { buildIncomeEvents } from '../lib/ledger';
+import { formatBRL, formatDateOnly, formatPct2 } from '../lib/utils';
 
 interface DividendsProps {
   assets: Asset[];
@@ -313,7 +314,7 @@ export const Dividends: React.FC<DividendsProps> = ({ assets, dividends, transac
                                 <div>
                                   <p className="text-lg font-black text-white tracking-tight">{dividend.symbol}</p>
                                   <p className="text-[9px] text-zinc-500 uppercase font-black tracking-[0.2em] mt-1">
-                                    {new Date(dividend.date).toLocaleDateString('pt-BR')}
+                                    {formatDateOnly(dividend.date)}
                                   </p>
                                 </div>
                               </div>
@@ -327,16 +328,16 @@ export const Dividends: React.FC<DividendsProps> = ({ assets, dividends, transac
                             <div className="grid grid-cols-1 xs:grid-cols-3 gap-3 relative z-10">
                               <div className="p-3 bg-zinc-950/30 rounded-xl border border-zinc-800/30">
                                 <p className="text-[9px] text-zinc-500 font-black uppercase tracking-[0.2em] mb-1.5">Por Cota</p>
-                                <p className="text-base font-black text-white">R$ {dividend.amountPerShare.toFixed(4)}</p>
+                                <p className="text-base font-black text-white">{formatBRL(dividend.amountPerShare)}</p>
                               </div>
                               <div className="p-3 bg-emerald-500/5 rounded-xl border border-emerald-500/10">
                                 <p className="text-[9px] text-emerald-500/50 font-black uppercase tracking-[0.2em] mb-1.5">Total</p>
-                                <p className="text-base font-black text-emerald-500">R$ {totalValue.toFixed(2)}</p>
+                                <p className="text-base font-black text-emerald-500">{formatBRL(totalValue)}</p>
                               </div>
                               <div className="p-3 bg-blue-500/5 rounded-xl border border-blue-500/10">
                                 <p className="text-[9px] text-blue-500/50 font-black uppercase tracking-[0.2em] mb-1.5">Yield</p>
                                 <p className="text-base font-black text-blue-400">
-                                  {asset && asset.averagePrice > 0 ? ((dividend.amountPerShare / asset.averagePrice) * 100).toFixed(2) : '-'}%
+                                  {asset && asset.averagePrice > 0 ? formatPct2((dividend.amountPerShare / asset.averagePrice) * 100) : '-'}
                                 </p>
                               </div>
                             </div>

@@ -35,6 +35,7 @@ import {
   yieldOnCost,
 } from '../lib/ledger/income';
 import { todayInSaoPaulo } from '../lib/ledger/performance';
+import { formatBRL, formatDateOnly, formatNumber2, formatPct2 } from '../lib/utils';
 
 interface PortfolioProps {
   assets: Asset[];
@@ -246,27 +247,27 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
           <div className="absolute top-0 right-0 w-32 h-32 md:w-40 md:h-40 bg-white/5 blur-[60px] md:blur-[80px] rounded-full -mr-16 -mt-16 md:-mr-20 md:-mt-20 group-hover:scale-125 transition-transform duration-700" />
           <p className="text-[8px] md:text-[9px] font-black text-zinc-500 uppercase tracking-[0.2em] mb-3 md:mb-4 relative z-10">Total Investido</p>
           <p className="text-2xl md:text-3xl font-black text-white tracking-tighter relative z-10 leading-none">
-            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact' }).format(totalCostAll)}
+            {formatBRL(totalCostAll)}
           </p>
         </div>
         <div className="bg-zinc-900/40 backdrop-blur-2xl border border-white/10 p-6 md:p-8 rounded-2xl md:rounded-3xl relative overflow-hidden group hover:border-emerald-500/30 transition-all shadow-2xl">
           <div className="absolute top-0 right-0 w-32 h-32 md:w-40 md:h-40 bg-emerald-500/5 blur-[60px] md:blur-[80px] rounded-full -mr-16 -mt-16 md:-mr-20 md:-mt-20 group-hover:scale-125 transition-transform duration-700" />
           <p className="text-[8px] md:text-[9px] font-black text-zinc-500 uppercase tracking-[0.2em] mb-3 md:mb-4 relative z-10">Patrimônio Atual</p>
           <p className="text-2xl md:text-3xl font-black text-emerald-500 tracking-tighter relative z-10 leading-none">
-            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact' }).format(totalValueAll)}
+            {formatBRL(totalValueAll)}
           </p>
         </div>
         <div className="bg-zinc-900/40 backdrop-blur-2xl border border-white/10 p-6 md:p-8 rounded-2xl md:rounded-3xl relative overflow-hidden group hover:border-blue-500/30 transition-all shadow-2xl xs:col-span-2 md:col-span-1">
           <div className="absolute top-0 right-0 w-32 h-32 md:w-40 md:h-40 bg-blue-500/5 blur-[60px] md:blur-[80px] rounded-full -mr-16 -mt-16 md:-mr-20 md:-mt-20 group-hover:scale-125 transition-transform duration-700" />
           <p className="text-[8px] md:text-[9px] font-black text-zinc-500 uppercase tracking-[0.2em] mb-3 md:mb-4 relative z-10">Yield on Cost (12 meses)</p>
           <p className="text-xl md:text-2xl font-black text-blue-500 tracking-tighter relative z-10 leading-none">
-            {portfolioYoc.pct != null ? `${portfolioYoc.pct.toFixed(2)}%` : '—'}
+            {portfolioYoc.pct != null ? formatPct2(portfolioYoc.pct) : '—'}
           </p>
-          {portfolioYoc.pct == null && (
-            <p className="text-[10px] font-bold text-amber-400 mt-2 relative z-10">
-              Base incompleta — importe a posição completa para ver o yield.
-            </p>
-          )}
+          <p className="text-[10px] font-bold text-amber-400 mt-2 relative z-10">
+            {portfolioYoc.pct == null
+              ? 'Base incompleta — importe a posição completa para ver o yield.'
+              : portfolioYoc.warning}
+          </p>
         </div>
       </div>
 
@@ -362,9 +363,10 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
             ),
             today,
           });
-          const profitPercent = assetBase.complete
-            ? safePercent(profit, totalCost)
-            : null;
+          const profitPercent =
+            assetBase.complete && !asset.quoteMissing
+              ? safePercent(profit, totalCost)
+              : null;
           const isOversold = oversoldSymbols.has(asset.symbol.toUpperCase());
 
           const upcomingDividend = dedupeDividends(
@@ -409,6 +411,11 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                 </div>
               </div>
 
+              {asset.quoteMissing && (
+                <p className="mb-6 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[11px] font-bold text-amber-400 relative z-10">
+                  Sem cotação na fonte na última atualização — posição mostrada pelo custo; lucro/prejuízo desconhecido (não é zero).
+                </p>
+              )}
               {isOversold && (
                 <p className="mb-6 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[11px] font-bold text-amber-400 relative z-10">
                   Venda maior que a posição registrada — custo limitado a zero aqui; confira o histórico/importe a posição completa.
@@ -421,28 +428,28 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                 </div>
                 <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Preço Médio</p>
-                  <p className="text-base font-black text-white tracking-tight">R$ {asset.averagePrice.toFixed(2)}</p>
+                  <p className="text-base font-black text-white tracking-tight">{formatBRL(asset.averagePrice)}</p>
                 </div>
                 <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Preço Atual</p>
-                  <p className="text-base font-black text-white tracking-tight">R$ {asset.currentPrice.toFixed(2)}</p>
+                  <p className="text-base font-black text-white tracking-tight">{asset.quoteMissing ? 'sem cotação' : formatBRL(asset.currentPrice)}</p>
                 </div>
                 <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Total Proventos</p>
-                  <p className="text-base font-black text-emerald-500 tracking-tight">R$ {totalDividends.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
+                  <p className="text-base font-black text-emerald-500 tracking-tight">{formatBRL(totalDividends)}</p>
                 </div>
                 <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Yield on Cost</p>
-                  <p className="text-base font-black text-emerald-400 tracking-tight">{assetYoc.pct != null ? `${assetYoc.pct.toFixed(2)}%` : '—'}</p>
+                  <p className="text-base font-black text-emerald-400 tracking-tight">{assetYoc.pct != null ? formatPct2(assetYoc.pct) : '—'}</p>
                 </div>
                 <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">DY (Carteira)</p>
-                  <p className="text-base font-black text-blue-400 tracking-tight">{assetDy.pct != null ? `${assetDy.pct.toFixed(2)}%` : '—'}</p>
+                  <p className="text-base font-black text-blue-400 tracking-tight">{assetDy.pct != null ? formatPct2(assetDy.pct) : '—'}</p>
                 </div>
                 {asset.targetPrice && (
                   <div className="p-4 bg-zinc-950/40 rounded-2xl border border-white/5">
                     <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Preço Teto</p>
-                    <p className={`text-base font-black tracking-tight ${asset.currentPrice < asset.targetPrice ? 'text-emerald-500' : 'text-zinc-400'}`}>R$ {asset.targetPrice.toFixed(2)}</p>
+                    <p className={`text-base font-black tracking-tight ${asset.currentPrice < asset.targetPrice ? 'text-emerald-500' : 'text-zinc-400'}`}>{formatBRL(asset.targetPrice)}</p>
                   </div>
                 )}
                 {asset.profitGoal != null && profitPercent != null && (
@@ -479,19 +486,19 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                         <p className="text-[9px] text-zinc-600 font-black uppercase tracking-wider">P/L</p>
                         {/* Ação sem lucro (EPS ≤ 0): "n/d", nunca P/L negativo.
                             FII não tem P/L: "-". */}
-                        <p className="text-xs font-black text-zinc-300">{asset.type === 'FII' ? '-' : (asset.indicators.pl != null ? asset.indicators.pl.toFixed(2) : 'n/d')}</p>
+                        <p className="text-xs font-black text-zinc-300">{asset.type === 'FII' ? '-' : (asset.indicators.pl != null ? formatNumber2(asset.indicators.pl) : 'n/d')}</p>
                       </div>
                       <div className="space-y-1">
                         <p className="text-[9px] text-zinc-600 font-black uppercase tracking-wider">P/VP</p>
-                        <p className="text-xs font-black text-zinc-300">{asset.indicators.pvp?.toFixed(2) || '-'}</p>
+                        <p className="text-xs font-black text-zinc-300">{asset.indicators.pvp != null ? formatNumber2(asset.indicators.pvp) : '-'}</p>
                       </div>
                       <div className="space-y-1">
                         <p className="text-[9px] text-zinc-600 font-black uppercase tracking-wider">DY</p>
-                        <p className="text-xs font-black text-emerald-500">{asset.indicators.dy?.toFixed(2) || '-'}%</p>
+                        <p className="text-xs font-black text-emerald-500">{asset.indicators.dy != null ? formatPct2(asset.indicators.dy) : '-'}</p>
                       </div>
                       <div className="space-y-1">
                         <p className="text-[9px] text-zinc-600 font-black uppercase tracking-wider">ROE</p>
-                        <p className="text-xs font-black text-zinc-300">{asset.indicators.roe?.toFixed(2) || '-'}%</p>
+                        <p className="text-xs font-black text-zinc-300">{asset.indicators.roe != null ? formatPct2(asset.indicators.roe) : '-'}</p>
                       </div>
                     </div>
                     {asset.indicators.plOutlier && (
@@ -512,12 +519,12 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                       <div className="mt-5 pt-5 border-t border-zinc-800/50 flex items-center justify-between">
                         <div>
                           <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1">Preço Teto (Bazin)</p>
-                          <p className="text-base font-black text-white">R$ {asset.indicators.ceilingPrice.toFixed(2)}</p>
+                          <p className="text-base font-black text-white">{formatBRL(asset.indicators.ceilingPrice)}</p>
                         </div>
                         <div className="text-right">
                           <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1">Margem Seg.</p>
                           <p className={`text-base font-black ${asset.indicators.ceilingPrice > asset.currentPrice ? 'text-emerald-500' : 'text-red-500'}`}>
-                            {asset.currentPrice > 0 ? `${((asset.indicators.ceilingPrice / asset.currentPrice - 1) * 100).toFixed(2)}%` : '—'}
+                            {asset.currentPrice > 0 ? formatPct2((asset.indicators.ceilingPrice / asset.currentPrice - 1) * 100) : '—'}
                           </p>
                         </div>
                       </div>
@@ -534,17 +541,17 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                 <div>
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Posição Atual</p>
                   <p className="text-2xl font-black text-white tracking-tight">
-                    {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(totalValue)}
+                    {formatBRL(totalValue)}
                   </p>
                 </div>
                 <div className={`text-right ${profit >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
                   <p className="text-[9px] text-zinc-600 font-black uppercase tracking-[0.2em] mb-1.5">Lucro/Prejuízo</p>
                   <div className="flex items-center justify-end gap-1.5 font-black text-base">
                     {profit >= 0 ? <ArrowUpRight size={18} /> : <ArrowDownRight size={18} />}
-                    <span>{profitPercent != null ? `${profitPercent.toFixed(2)}%` : '—'}</span>
+                    <span>{profitPercent != null ? formatPct2(profitPercent) : asset.quoteMissing ? 'sem cotação' : '—'}</span>
                   </div>
                   <p className="text-xs font-black opacity-80">
-                    {profit >= 0 ? '+' : ''}{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(profit)}
+                    {asset.quoteMissing ? '—' : `${profit >= 0 ? '+' : ''}${formatBRL(profit)}`}
                   </p>
                 </div>
               </div>
@@ -556,9 +563,9 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                     <span className="text-[9px] font-black text-emerald-500 uppercase tracking-[0.2em]">Próximo Provento</span>
                   </div>
                   <div className="text-right">
-                    <p className="text-sm font-black text-white">R$ {dividendTotal(upcomingDividend).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
+                    <p className="text-sm font-black text-white">{formatBRL(dividendTotal(upcomingDividend))}</p>
                     <p className="text-[9px] text-zinc-500 font-black uppercase tracking-widest mt-0.5">
-                      R$ {(upcomingDividend.amountPerShare || (upcomingDividend.quantity > 0 ? dividendTotal(upcomingDividend) / upcomingDividend.quantity : 0)).toFixed(4)} / cota • {new Date(upcomingDividend.date).toLocaleDateString('pt-BR')}
+                      {formatBRL(upcomingDividend.amountPerShare || (upcomingDividend.quantity > 0 ? dividendTotal(upcomingDividend) / upcomingDividend.quantity : 0))} / cota • paga em {formatDateOnly(upcomingDividend.date)} (anunciado, ainda não pago)
                     </p>
                   </div>
                 </div>
@@ -588,7 +595,7 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                   {filteredTransactions.map((t) => (
                     <tr key={t.id} className="border-b border-white/5 hover:bg-white/5 transition-colors group">
                       <td className="px-8 py-6">
-                        <p className="text-sm font-black text-white">{new Date(t.date).toLocaleDateString('pt-BR')}</p>
+                        <p className="text-sm font-black text-white">{formatDateOnly(t.date)}</p>
                       </td>
                       <td className="px-8 py-6">
                         <div className="flex items-center gap-3">
@@ -607,7 +614,7 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                         <p className="text-sm font-black text-zinc-300">{t.quantity}</p>
                       </td>
                       <td className="px-8 py-6">
-                        <p className="text-sm font-black text-white">R$ {t.price.toFixed(2)}</p>
+                        <p className="text-sm font-black text-white">{formatBRL(t.price)}</p>
                       </td>
                       <td className="px-8 py-6">
                         <div className="flex items-center gap-2">
@@ -647,7 +654,7 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                     </div>
                     <div>
                       <p className="text-base font-black text-white leading-none">{t.symbol}</p>
-                      <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mt-1.5">{new Date(t.date).toLocaleDateString('pt-BR')}</p>
+                      <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mt-1.5">{formatDateOnly(t.date)}</p>
                     </div>
                   </div>
                   <span className={`text-[9px] font-black px-3 py-1.5 rounded-lg uppercase tracking-widest ${t.type === 'BUY' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-red-500/10 text-red-500'}`}>
@@ -662,7 +669,7 @@ export const Portfolio: React.FC<PortfolioProps> = ({ assets, dividends, transac
                   </div>
                   <div>
                     <p className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mb-1">Preço Unitário</p>
-                    <p className="text-sm font-black text-white">R$ {t.price.toFixed(2)}</p>
+                    <p className="text-sm font-black text-white">{formatBRL(t.price)}</p>
                   </div>
                 </div>
 

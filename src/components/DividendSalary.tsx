@@ -157,11 +157,11 @@ export const DividendSalary: React.FC<DividendSalaryProps> = ({ dividends, trans
         </div>
         <div className="bg-zinc-900/40 border border-zinc-800/50 p-5 rounded-2xl">
           <p className="text-[8px] font-black text-zinc-500 uppercase tracking-[0.2em] mb-2">
-            Média mensal · últimos 12 meses (fato)
+            {summary.hasFull12MonthHistory ? 'Média mensal · últimos 12 meses (fato)' : `Média mensal · ${summary.historyMonths} ${summary.historyMonths === 1 ? 'mês' : 'meses'} de histórico (fato)`}
           </p>
           <p className="text-xl font-black text-white">{money(summary.monthlyAverage12)}</p>
           <p className="text-zinc-500 text-xs mt-1">
-            {money(summary.last12Recebido)} recebidos no período
+            {money(summary.last12Recebido)} recebidos no período ÷ {summary.hasFull12MonthHistory ? 12 : summary.historyMonths} {summary.historyMonths === 1 ? 'mês' : 'meses'}
           </p>
         </div>
         <div className="bg-zinc-900/40 border border-zinc-800/50 p-5 rounded-2xl">
@@ -284,7 +284,7 @@ export const DividendSalary: React.FC<DividendSalaryProps> = ({ dividends, trans
         <div className="bg-zinc-900/40 border border-zinc-800/50 p-6 rounded-3xl space-y-3">
           <h3 className="text-white font-black flex items-center gap-2">
             <CalendarClock size={18} className="text-emerald-400" /> Próximos pagamentos anunciados
-            <span className="text-zinc-500 text-xs font-bold">(fato declarado, ainda não pago)</span>
+            <span className="text-zinc-500 text-xs font-bold">(anunciado = já declarado pela empresa/fundo, pagamento futuro — ainda não caiu na conta; valor = por cota × sua posição na data-com)</span>
           </h3>
           <ul className="divide-y divide-white/5">
             {summary.nextPayments.slice(0, 12).map((e, i) => (

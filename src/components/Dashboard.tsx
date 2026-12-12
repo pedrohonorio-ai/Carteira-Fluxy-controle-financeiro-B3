@@ -49,6 +49,7 @@ import {
   yieldOnCost,
 } from '../lib/ledger/income';
 import { marketStatus as computeMarketStatus } from '../lib/marketHours';
+import { formatBRL, formatDateOnly, formatNumber2, formatPct2 } from '../lib/utils';
 import { geminiService } from '../services/geminiService';
 import { marketService } from '../services/marketService';
 import { portfolioService } from '../services/portfolioService';
@@ -182,7 +183,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     const dyValue = withDy.reduce((acc, a) => acc + clampQty(a) * safePrice(a), 0);
     const avgDividendYield =
       base.complete &&
-      base.hasFull12MonthHistory &&
       currentValue > 0 &&
       dyValue >= currentValue * 0.99
         ? withDy.reduce(
@@ -263,12 +263,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     isCurrency: boolean; isPercentage: boolean; trend?: number;
     display?: string; note?: string;
   }> = [
-    { label: manualTotal > 0 ? 'Patrimônio Total (incl. outros ativos)' : 'Patrimônio Total', value: summary.currentValue + manualTotal, icon: Wallet, color: 'bg-emerald-500', isCurrency: true, isPercentage: false },
-    { label: 'Lucro/Prejuízo', value: summary.totalProfit, icon: summary.totalProfit >= 0 ? ArrowUpRight : ArrowDownRight, color: summary.totalProfit >= 0 ? 'bg-emerald-500' : 'bg-red-500', trend: calc.profitPercentage ?? undefined, isCurrency: true, isPercentage: false, note: calc.profitPercentage == null ? (calc.base.complete ? 'sem custo registrado' : 'base incompleta — % não calculado') : undefined },
+    { label: manualTotal > 0 ? 'Patrimônio Total (incl. outros ativos)' : 'Patrimônio Total', value: summary.currentValue + manualTotal, icon: Wallet, color: 'bg-emerald-500', isCurrency: true, isPercentage: false, note: assets.some((a) => a.quoteMissing) ? `${assets.filter((a) => a.quoteMissing).length} sem cotação (valor pelo custo)` : undefined },
+    { label: 'Lucro/Prejuízo', value: summary.totalProfit, icon: summary.totalProfit >= 0 ? ArrowUpRight : ArrowDownRight, color: summary.totalProfit >= 0 ? 'bg-emerald-500' : 'bg-red-500', trend: calc.profitPercentage ?? undefined, isCurrency: true, isPercentage: false, note: calc.profitPercentage == null ? (calc.base.complete ? 'sem custo registrado' : 'base incompleta — % não calculado') : calc.base.referenceBasis ? 'desde a abertura do consolidado' : undefined },
     { label: 'Dividendos recebidos (12 meses)', value: calc.received12m, icon: CircleDollarSign, color: 'bg-amber-500', isCurrency: true, isPercentage: false, note: calc.base.hasFull12MonthHistory ? undefined : `histórico de ${calc.base.historyMonths} ${calc.base.historyMonths === 1 ? 'mês' : 'meses'}` },
-    { label: 'Yield on Cost (12 meses)', value: summary.avgYieldOnCost ?? 0, icon: BarChartIcon, color: 'bg-emerald-400', isCurrency: false, isPercentage: true, display: summary.avgYieldOnCost == null ? '—' : undefined, note: summary.avgYieldOnCost == null ? 'base incompleta' : undefined },
-    { label: 'Dividend Yield Médio', value: summary.avgDividendYield ?? 0, icon: TrendingUp, color: 'bg-blue-400', isCurrency: false, isPercentage: true, display: summary.avgDividendYield == null ? '—' : undefined, note: summary.avgDividendYield == null ? 'base incompleta' : undefined },
-    { label: 'Anunciados a receber', value: calc.announcedToReceive, icon: Clock, color: 'bg-blue-500', isCurrency: true, isPercentage: false, note: 'pagamentos futuros já declarados' },
+    { label: 'Yield on Cost (12 meses)', value: summary.avgYieldOnCost ?? 0, icon: BarChartIcon, color: 'bg-emerald-400', isCurrency: false, isPercentage: true, display: summary.avgYieldOnCost == null ? '—' : undefined, note: summary.avgYieldOnCost == null ? 'base incompleta' : calc.base.hasFull12MonthHistory ? (calc.base.referenceBasis ? 'sobre valor de abertura' : undefined) : `período de ${calc.base.historyMonths} ${calc.base.historyMonths === 1 ? 'mês' : 'meses'}, não anualizado` },
+    { label: 'Dividend Yield Médio', value: summary.avgDividendYield ?? 0, icon: TrendingUp, color: 'bg-blue-400', isCurrency: false, isPercentage: true, display: summary.avgDividendYield == null ? '—' : undefined, note: summary.avgDividendYield == null ? 'sem DY p/ a carteira toda' : undefined },
+    { label: 'Anunciados a receber', value: calc.announcedToReceive, icon: Clock, color: 'bg-blue-500', isCurrency: true, isPercentage: false, note: 'já declarados, ainda não pagos' },
   ];
 
   useEffect(() => {
@@ -288,9 +288,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     setIsSyncing(true);
     try {
       // 1. Update Prices (com carimbo real do servidor p/ "atualizado às")
-      const { prices, updatedAt, stale } = await marketService.fetchPricesWithMeta(assets);
+      const { prices, missingSymbols, updatedAt, stale } = await marketService.fetchPricesWithMeta(assets);
       if (prices.length > 0) {
-        await portfolioService.updateAssetPrices(uid, prices);
+        await portfolioService.updateAssetPrices(uid, prices, missingSymbols);
         setQuotesMeta({ updatedAt, stale });
       }
 
@@ -382,7 +382,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
       try {
         const meta = await marketService.fetchPricesWithMeta(current);
         if (cancelled || meta.prices.length === 0) return;
-        await portfolioService.updateAssetPrices(user.uid, meta.prices);
+        await portfolioService.updateAssetPrices(user.uid, meta.prices, meta.missingSymbols);
         if (!cancelled) setQuotesMeta({ updatedAt: meta.updatedAt, stale: meta.stale });
       } catch (e) {
         console.warn('Revalidação de cotações falhou (mantendo preços salvos):', e);
@@ -573,12 +573,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
               <div className="space-y-0.5">
                 <p className="text-blue-100/70 font-black uppercase tracking-widest text-[9px]">A receber neste mês (anunciado)</p>
                 <h2 className="text-2xl md:text-3xl font-black text-white leading-none tracking-tighter">
-                  R$ {monthlyAnnounced.toFixed(2)}
+                  {formatBRL(monthlyAnnounced)}
                 </h2>
               </div>
               <p className="text-blue-100/80 font-medium max-w-md leading-relaxed text-sm">
                 {upcomingDividends.length > 0 
-                  ? `Sua renda passiva está crescendo. O próximo pagamento confirmado é de ${upcomingDividends[0].symbol} em ${new Date(upcomingDividends[0].date).toLocaleDateString('pt-BR', { day: '2-digit', month: 'long' })}.`
+                  ? `Sua renda passiva está crescendo. O próximo pagamento confirmado é de ${upcomingDividends[0].symbol} em ${formatDateOnly(upcomingDividends[0].date, { day: '2-digit', month: 'long' })}. Anunciado = já declarado pela empresa/fundo, com pagamento futuro — ainda não caiu na sua conta.`
                   : "Sua carteira está sólida. Continue reinvestindo seus dividendos para acelerar o efeito dos juros compostos."}
               </p>
             </div>
@@ -599,12 +599,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       </div>
                       <div>
                         <p className="text-[11px] font-black text-white leading-none mb-0.5">{d.symbol}</p>
-                        <p className="text-[8px] text-blue-200/50 font-black uppercase tracking-wider">{new Date(d.date).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })}</p>
+                        <p className="text-[8px] text-blue-200/50 font-black uppercase tracking-wider">{formatDateOnly(d.date, { day: '2-digit', month: 'short' })}</p>
                       </div>
                     </div>
                     <div className="text-right">
-                      <p className="text-[11px] font-black text-emerald-300">R$ {dividendTotal(d).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
-                      <p className="text-[8px] text-blue-200/40 font-black uppercase tracking-widest mt-0.5">R$ {(d.amountPerShare || (d.quantity > 0 ? dividendTotal(d) / d.quantity : 0)).toFixed(4)} / cota</p>
+                      <p className="text-[11px] font-black text-emerald-300">{formatBRL(dividendTotal(d))}</p>
+                      <p className="text-[8px] text-blue-200/40 font-black uppercase tracking-widest mt-0.5">{formatBRL(d.amountPerShare || (d.quantity > 0 ? dividendTotal(d) / d.quantity : 0))} / cota</p>
                     </div>
                   </div>
                 )) : (
@@ -865,7 +865,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                 {card.trend !== undefined && (
                   <div className={`flex items-center gap-1 text-[9px] md:text-[10px] font-black px-2 md:px-3 py-1 md:py-1.5 rounded-lg md:rounded-xl ${card.trend >= 0 ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20' : 'bg-red-500/10 text-red-500 border border-red-500/20'}`}>
                     {card.trend >= 0 ? <ArrowUpRight size={10} className="md:w-3 md:h-3" /> : <ArrowDownRight size={10} className="md:w-3 md:h-3" />}
-                    {Math.abs(card.trend).toFixed(1)}%
+                    {formatPct2(Math.abs(card.trend))}
                   </div>
                 )}
               </div>
@@ -874,9 +874,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                 <p className="text-[9px] md:text-[10px] font-black text-zinc-500 uppercase tracking-[0.2em] md:tracking-[0.3em]">{card.label}</p>
                 <h3 className="text-lg md:text-xl font-black text-white tracking-tighter leading-none">
                   {card.display ??
-                    (card.isPercentage
-                      ? `${card.value.toFixed(2)}%`
-                      : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact' }).format(card.value))}
+                    (card.isPercentage ? formatPct2(card.value) : formatBRL(card.value))}
                 </h3>
                 {card.note && (
                   <p className="text-[9px] font-bold text-amber-400/90 uppercase tracking-widest">{card.note}</p>
@@ -955,7 +953,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center pointer-events-none">
               <p className="text-[8px] md:text-[10px] font-black text-zinc-500 uppercase tracking-[0.3em] mb-1">Total</p>
               <p className="text-lg md:text-2xl font-black text-white tracking-tighter">
-                R$ {summary.currentValue.toLocaleString('pt-BR', { notation: 'compact' })}
+                {formatBRL(summary.currentValue)}
               </p>
             </div>
           </div>
@@ -968,7 +966,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                   <span className="text-[10px] md:text-xs font-black text-zinc-300 uppercase tracking-widest group-hover/item:text-white transition-colors truncate max-w-[80px] md:max-w-none">{item.name}</span>
                 </div>
                 <span className="text-[9px] md:text-[10px] font-black text-white bg-white/10 px-2 py-1 md:px-3 md:py-1.5 rounded-lg md:rounded-xl">
-                  {summary.currentValue > 0 ? `${((item.value / summary.currentValue) * 100).toFixed(1)}%` : '—'}
+                  {summary.currentValue > 0 ? `{formatPct2((item.value / summary.currentValue) * 100)}` : '—'}
                 </span>
               </div>
             ))}
@@ -1047,7 +1045,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                 <div>
                   <p className="text-[8px] md:text-[10px] font-black text-amber-500/60 uppercase tracking-[0.2em]">Média Mensal</p>
                   <p className="text-base md:text-lg font-black text-white tracking-tight">
-                    {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
+                    {formatBRL(
                       dividendData.reduce((acc, d) => acc + d.amount, 0) / (dividendData.length || 1)
                     )}
                   </p>
@@ -1056,7 +1054,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
               <div className="sm:text-right">
                 <p className="text-[8px] md:text-[10px] font-black text-zinc-500 uppercase tracking-[0.2em]">Total Ano</p>
                 <p className="text-base md:text-lg font-black text-white tracking-tight">
-                  {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
+                  {formatBRL(
                     dividendData.reduce((acc, d) => acc + d.amount, 0)
                   )}
                 </p>
@@ -1120,7 +1118,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       <span className="text-sm font-black text-white">{item.name}</span>
                     </div>
                     <span className="text-sm font-black text-zinc-400">
-                      {summary.currentValue > 0 ? `${((item.value / summary.currentValue) * 100).toFixed(1)}%` : '—'}
+                      {summary.currentValue > 0 ? `{formatPct2((item.value / summary.currentValue) * 100)}` : '—'}
                     </span>
                   </div>
                 ))}
@@ -1149,7 +1147,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                     id: asset.id,
                     symbol: asset.symbol,
                     type: asset.targetPrice && asset.currentPrice < asset.targetPrice ? 'OPPORTUNITY' : 'GOAL',
-                    message: asset.targetPrice && asset.currentPrice < asset.targetPrice ? `Abaixo do preço teto (R$ ${asset.targetPrice.toFixed(2)})` : `Meta de lucro de ${asset.profitGoal}% atingida`
+                    message: asset.targetPrice && asset.currentPrice < asset.targetPrice ? `Abaixo do preço teto (${formatBRL(asset.targetPrice)})` : `Meta de lucro de ${asset.profitGoal}% atingida`
                   })),
                   ...dividendAlerts.map(div => ({
                     id: `div-${div.id}`,
@@ -1163,7 +1161,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       id: asset.id,
                       symbol: asset.symbol,
                       type: asset.targetPrice && asset.currentPrice < asset.targetPrice ? 'OPPORTUNITY' : 'GOAL',
-                      message: asset.targetPrice && asset.currentPrice < asset.targetPrice ? `Abaixo do preço teto (R$ ${asset.targetPrice.toFixed(2)})` : `Meta de lucro de ${asset.profitGoal}% atingida`
+                      message: asset.targetPrice && asset.currentPrice < asset.targetPrice ? `Abaixo do preço teto (${formatBRL(asset.targetPrice)})` : `Meta de lucro de ${asset.profitGoal}% atingida`
                     })),
                     ...dividendAlerts.map(div => ({
                       id: `div-${div.id}`,
