@@ -17,7 +17,10 @@ import {
   Shield,
   ShieldCheck,
   Heart,
-  MessageSquare
+  MessageSquare,
+  ArrowUpDown,
+  Target,
+  Gauge
 } from 'lucide-react';
 import { auth, googleProvider, db } from '../firebase';
 import { signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
@@ -25,6 +28,8 @@ import { doc, addDoc, collection, serverTimestamp, updateDoc, increment } from '
 import { motion, AnimatePresence } from 'motion/react';
 import { portfolioService } from '../services/portfolioService';
 import { UserProfile } from '../types';
+import { LEGAL_VERSION, needsTermsAcceptance } from '../lib/legal';
+import { TermsAcceptance } from './Legal';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -35,13 +40,29 @@ interface LayoutProps {
 export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTab }) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  // Admin = role 'admin' no perfil do usuário (Firestore), não o e-mail fixo.
+  const [isAdmin, setIsAdmin] = useState(false);
+  // Rodada 6: perfil p/ o aceite dos termos (versão/data) e consentimento
+  // de medição. profileChecked evita mostrar o app antes de saber se o
+  // aceite da versão atual já existe.
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileChecked, setProfileChecked] = useState(false);
+  const [termsBusy, setTermsBusy] = useState(false);
   const sessionStart = useRef<number | null>(null);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (u) => {
       setUser(u);
       if (u) {
-        const profile = await portfolioService.getUserProfile(u.uid);
+        // Falha ao ler o perfil: não trava na tela de carregamento nem
+        // sobrescreve o doc — cai no aceite (fail-closed) e o usuário
+        // pode sair/tentar de novo.
+        const profile = await portfolioService.getUserProfile(u.uid).catch(() => undefined);
+        if (profile === undefined) {
+          setProfileChecked(true);
+          return;
+        }
+        setIsAdmin(profile?.role === 'admin');
         if (!profile) {
           const newProfile: UserProfile = {
             uid: u.uid,
@@ -55,17 +76,23 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
             premium: false
           };
           await portfolioService.saveUserProfile(newProfile);
+          setProfile(newProfile);
         } else {
-          await portfolioService.saveUserProfile({
+          const updated = {
             ...profile,
             totalLogins: (profile.totalLogins || 0) + 1,
             ultimoAcesso: Date.now()
-          });
+          };
+          await portfolioService.saveUserProfile(updated);
+          setProfile(updated);
         }
+        setProfileChecked(true);
         sessionStart.current = Date.now();
-        
-        // Log event
-        await portfolioService.registrarEvento(u.uid, 'login');
+
+        // Evento de login só com consentimento de medição (rodada 6).
+        if (profile?.medicaoConsentimento === true) {
+          await portfolioService.registrarEvento(u.uid, 'login');
+        }
       } else {
         if (user && sessionStart.current) {
           const duration = Math.floor((Date.now() - sessionStart.current) / 60000);
@@ -80,6 +107,8 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
           }
         }
         sessionStart.current = null;
+        setProfile(null);
+        setProfileChecked(false);
       }
     });
     return () => unsubscribe();
@@ -110,6 +139,26 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
   };
 
   const handleLogout = () => signOut(auth);
+
+  // Aceite dos termos (rodada 6): grava versão + data e o consentimento
+  // opcional de medição no perfil. Nova versão dos termos = novo aceite.
+  const handleAcceptTerms = async (medicaoConsentimento: boolean) => {
+    if (!user || termsBusy) return;
+    setTermsBusy(true);
+    try {
+      const aceite = {
+        termosAceitosVersao: LEGAL_VERSION,
+        termosAceitosEm: new Date().toISOString(),
+        medicaoConsentimento,
+      };
+      await portfolioService.updateProfileSettings(user.uid, aceite);
+      setProfile((p) => (p ? { ...p, ...aceite } : p));
+    } catch (error) {
+      console.error('Erro ao registrar aceite dos termos:', error);
+    } finally {
+      setTermsBusy(false);
+    }
+  };
 
   if (!user) {
     return (
@@ -175,15 +224,34 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
     );
   }
 
-  const isAdmin = user?.email === 'dashfire@gmail.com';
+  // Logado, mas perfil ainda carregando: não mostra o app antes de saber
+  // se o aceite da versão atual dos termos já existe.
+  if (!profileChecked) {
+    return (
+      <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
+        <div className="w-12 h-12 border-4 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  // Primeiro login ou nova versão dos termos: aceite antes de usar o app.
+  if (needsTermsAcceptance(profile)) {
+    return (
+      <TermsAcceptance busy={termsBusy} onAccept={handleAcceptTerms} onLogout={handleLogout} />
+    );
+  }
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'portfolio', label: 'Carteira', icon: Briefcase },
     { id: 'transactions', label: 'Histórico', icon: ArrowLeftRight },
+    { id: 'importar', label: 'Importar/Exportar', icon: ArrowUpDown },
     { id: 'dividends', label: 'Dividendos', icon: CircleDollarSign },
+    { id: 'metas', label: 'Metas e aporte', icon: Target },
+    { id: 'impostos', label: 'IR estimado', icon: Gauge },
     { id: 'blockchain', label: 'Blockchain', icon: ShieldCheck },
     { id: 'support', label: 'Apoiar', icon: Heart },
+    { id: 'legal', label: 'Termos e privacidade', icon: FileText },
   ];
 
   if (isAdmin) {
@@ -341,7 +409,7 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto p-4 md:p-8">
+      <main className="flex-1 min-w-0 overflow-y-auto p-4 md:p-8">
         {children}
       </main>
     </div>

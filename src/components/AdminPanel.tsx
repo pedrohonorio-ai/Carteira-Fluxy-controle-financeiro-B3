@@ -14,17 +14,39 @@ import {
   TrendingUp,
   Trash2,
   Settings,
-  Cpu,
+  Mail,
   Lock,
   Zap,
   AlertCircle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { db, auth } from '../firebase';
-import { collection, getDocs, query, orderBy } from 'firebase/firestore';
+import { collection, getDocs } from 'firebase/firestore';
 import { UserProfile, Asset, Dividend, Transaction } from '../types';
 import { handleFirestoreError, OperationType, portfolioService } from '../services/portfolioService';
-import { geminiService } from '../services/geminiService';
+import { marketService } from '../services/marketService';
+import { countPremiumUsers, type EntitlementLike } from '../lib/premiumCount';
+
+/** Inscrito da lista de espera como o servidor devolve (sem tokens). */
+interface WaitlistEntry {
+  email: string | null;
+  status: string;
+  interesse: string | null;
+  oferta: string | null;
+  ativosNaoCobertos: string[];
+  origem: string | null;
+  criadoEm: string | null;
+  atualizadoEm: string | null;
+  confirmadoEm: string | null;
+}
+
+const WAITLIST_STATUS_LABEL: Record<string, string> = {
+  confirmado: 'Confirmado',
+  'pendente-confirmacao': 'Pendente de confirmação',
+  convidado: 'Convidado',
+  descadastrado: 'Descadastrado',
+  novo: 'Novo (legado)',
+};
 
 interface AdminPanelProps {
   assets: Asset[];
@@ -45,24 +67,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ assets, dividends, trans
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
 
-  const [modulos, setModulos] = useState({
-    alertas: true,
-    IA: true,
-    carteira: true,
-    dividendos: true
-  });
-
-  const toggleModulo = (modulo: keyof typeof modulos) => {
-    setModulos(prev => ({ ...prev, [modulo]: !prev[modulo] }));
-  };
+  // Lista de espera real (GET /api/admin/waitlist — a coleção é
+  // default-deny p/ o cliente; quem lê é o servidor via Admin SDK,
+  // depois de conferir role 'admin'). Sem toggles de módulo: os antigos
+  // eram só estado local e não desligavam nada — removidos em vez de
+  // prometer um controle que não existe.
+  const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
+  const [waitlistTotal, setWaitlistTotal] = useState(0);
+  const [waitlistTruncado, setWaitlistTruncado] = useState(false);
+  const [entitlements, setEntitlements] = useState<EntitlementLike[]>([]);
+  const [waitlistError, setWaitlistError] = useState<string | null>(null);
+  const [isLoadingWaitlist, setIsLoadingWaitlist] = useState(true);
 
   useEffect(() => {
     const fetchUsers = async () => {
       const path = 'users';
       try {
-        const q = query(collection(db, path), orderBy('ultimoAcesso', 'desc'));
-        const snap = await getDocs(q);
-        const userData = snap.docs.map(doc => doc.data() as UserProfile);
+        // SEM orderBy('ultimoAcesso'): orderBy exclui documentos sem o
+        // campo e o total subcontava usuários. Ordena no cliente,
+        // quem não tem ultimoAcesso vai para o fim — ninguém some.
+        const snap = await getDocs(collection(db, path));
+        const userData = snap.docs
+          .map(doc => {
+            const data = doc.data() as UserProfile;
+            return { ...data, uid: data.uid || doc.id };
+          })
+          .sort((a, b) => (b.ultimoAcesso || 0) - (a.ultimoAcesso || 0));
         setUsers(userData);
       } catch (e) {
         handleFirestoreError(e, OperationType.LIST, path);
@@ -73,16 +103,62 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ assets, dividends, trans
     fetchUsers();
   }, []);
 
+  useEffect(() => {
+    const fetchWaitlist = async () => {
+      try {
+        const user = auth.currentUser;
+        if (!user) throw new Error('Sessão expirada — faça login novamente.');
+        const token = await user.getIdToken();
+        const res = await fetch('/api/admin/waitlist', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(body?.error || `Falha ao ler a lista de espera (HTTP ${res.status}).`);
+        }
+        const inscritos = Array.isArray(body?.inscritos) ? body.inscritos : [];
+        setWaitlist(inscritos);
+        // Total exato do servidor (count()); a lista pode vir cortada.
+        setWaitlistTotal(typeof body?.total === 'number' ? body.total : inscritos.length);
+        setWaitlistTruncado(body?.truncado === true);
+      } catch (e) {
+        setWaitlistError(e instanceof Error ? e.message : 'Falha ao ler a lista de espera.');
+      } finally {
+        setIsLoadingWaitlist(false);
+      }
+    };
+    fetchWaitlist();
+  }, []);
+
+  useEffect(() => {
+    // Direitos novos (entitlements) p/ contar Premium sem subcontar
+    // quem comprou pelo fluxo novo e não tem o flag legado no perfil.
+    // Regras: list de entitlements é só admin — este painel só existe
+    // para admin. Falha aqui não derruba o painel (conta só o legado).
+    getDocs(collection(db, 'entitlements'))
+      .then((snap) =>
+        setEntitlements(
+          snap.docs.map((doc) => ({ uid: doc.id, ...(doc.data() as object) })),
+        ),
+      )
+      .catch(() => setEntitlements([]));
+  }, []);
+
+  const waitlistByStatus = waitlist.reduce<Record<string, number>>((acc, w) => {
+    acc[w.status] = (acc[w.status] || 0) + 1;
+    return acc;
+  }, {});
+
   const stats = {
     total: users.length,
-    premium: users.filter(u => u.premium).length,
+    premium: countPremiumUsers(users, entitlements),
     totalUsage: users.reduce((acc, u) => acc + (u.tempoUso || 0), 0),
     totalLogins: users.reduce((acc, u) => acc + (u.totalLogins || 0), 0)
   };
 
-  const filteredUsers = users.filter(u => 
-    u.displayName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    u.email.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredUsers = users.filter(u =>
+    (u.displayName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (u.email || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const handleUpdatePrices = async () => {
@@ -90,7 +166,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ assets, dividends, trans
     if (!user || assets.length === 0) return;
     setIsUpdatingPrices(true);
     try {
-      const prices = await geminiService.fetchCurrentPrices(assets);
+      const prices = await marketService.fetchCurrentPrices(assets);
       if (prices.length > 0) {
         await portfolioService.updateAssetPrices(user.uid, prices);
       }
@@ -106,7 +182,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ assets, dividends, trans
     if (!user || assets.length === 0) return;
     setIsUpdatingIndicators(true);
     try {
-      const indicators = await geminiService.fetchAssetIndicators(assets);
+      const indicators = await marketService.fetchAssetIndicators(assets);
       if (indicators.length > 0) {
         await portfolioService.updateAssetIndicators(user.uid, indicators);
       }
@@ -124,7 +200,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ assets, dividends, trans
     if (!user || assets.length === 0) return;
     setIsPredictingDividends(true);
     try {
-      const predictions = await geminiService.predictDividends(assets);
+      const predictions = await marketService.fetchDividendsForAssets(assets);
       const formattedPredictions = predictions.map(p => {
         const asset = assets.find(a => a.symbol === p.symbol);
         return {
@@ -286,29 +362,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ assets, dividends, trans
         <div className="bg-zinc-900/40 backdrop-blur-2xl border border-white/10 p-8 rounded-[2.5rem] shadow-2xl">
           <div className="flex items-center gap-4 mb-8">
             <div className="p-3 bg-emerald-500/10 rounded-xl border border-emerald-500/10">
-              <Cpu size={20} className="text-emerald-500" />
+              <Mail size={20} className="text-emerald-500" />
             </div>
-            <span className="text-[10px] font-black text-zinc-500 uppercase tracking-[0.2em]">Controle de Módulos</span>
+            <span className="text-[10px] font-black text-zinc-500 uppercase tracking-[0.2em]">Lista de Espera</span>
           </div>
 
-          <div className="space-y-4">
-            {Object.entries(modulos).map(([key, active]) => (
-              <div key={key} className="flex items-center justify-between p-5 bg-white/5 rounded-2xl border border-white/5">
-                <div className="flex items-center gap-4">
-                  <div className={`w-2 h-2 rounded-full ${active ? 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.5)]' : 'bg-zinc-600'}`} />
-                  <span className="font-black text-[10px] uppercase tracking-[0.2em] text-zinc-300">{key}</span>
-                </div>
-                <button 
-                  onClick={() => toggleModulo(key as keyof typeof modulos)}
-                  className={`px-6 py-2 rounded-xl text-[8px] font-black uppercase tracking-widest transition-all ${
-                    active ? 'bg-emerald-500/20 text-emerald-500' : 'bg-zinc-800 text-zinc-500'
-                  }`}
-                >
-                  {active ? 'ATIVO' : 'DESATIVADO'}
-                </button>
+          {isLoadingWaitlist ? (
+            <p className="text-zinc-500 text-sm font-medium">Carregando inscritos…</p>
+          ) : waitlistError ? (
+            <p className="text-amber-400 text-sm font-medium flex items-center gap-2">
+              <AlertCircle size={16} /> {waitlistError}
+            </p>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between p-5 bg-white/5 rounded-2xl border border-white/5">
+                <span className="font-black text-[10px] uppercase tracking-[0.2em] text-zinc-300">Total de inscritos</span>
+                <span className="font-black text-white text-lg">{waitlistTotal}</span>
               </div>
-            ))}
-          </div>
+              {Object.entries(waitlistByStatus).map(([status, count]) => (
+                <div key={status} className="flex items-center justify-between p-5 bg-white/5 rounded-2xl border border-white/5">
+                  <span className="font-black text-[10px] uppercase tracking-[0.2em] text-zinc-300">
+                    {WAITLIST_STATUS_LABEL[status] || status}
+                  </span>
+                  <span className="font-black text-emerald-500 text-lg">{count}</span>
+                </div>
+              ))}
+              {waitlist.length === 0 && (
+                <p className="text-zinc-500 text-sm font-medium">Nenhum inscrito ainda.</p>
+              )}
+            </div>
+          )}
 
           <div className="mt-8 pt-8 border-t border-white/5 flex items-center justify-between">
             <div className="flex items-center gap-4">
@@ -374,6 +457,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ assets, dividends, trans
           </div>
           <p className="text-2xl font-black text-white tracking-tighter">{stats.totalLogins}</p>
         </div>
+      </div>
+
+      {/* Lista de espera — inscritos reais via /api/admin/waitlist */}
+      <div className="bg-zinc-900/40 backdrop-blur-3xl border border-white/10 rounded-[4rem] overflow-hidden shadow-2xl">
+        <div className="px-8 py-6 border-b border-white/5 bg-white/5 flex items-center gap-4">
+          <Mail size={18} className="text-emerald-500" />
+          <span className="text-[10px] font-black text-zinc-400 uppercase tracking-[0.4em]">
+            Lista de espera ({waitlistTotal})
+            {waitlistTruncado && (
+              <span className="normal-case tracking-normal text-amber-400">
+                {' '}— mostrando os {waitlist.length} mais recentes
+              </span>
+            )}
+          </span>
+        </div>
+        {isLoadingWaitlist ? (
+          <p className="px-8 py-6 text-zinc-500 text-sm font-medium">Carregando inscritos…</p>
+        ) : waitlistError ? (
+          <p className="px-8 py-6 text-amber-400 text-sm font-medium flex items-center gap-2">
+            <AlertCircle size={16} /> {waitlistError}
+          </p>
+        ) : waitlist.length === 0 ? (
+          <p className="px-8 py-6 text-zinc-500 text-sm font-medium">Nenhum inscrito ainda.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-white/5">
+                  <th className="px-8 py-4 text-[10px] font-black text-zinc-500 uppercase tracking-[0.4em]">E-mail</th>
+                  <th className="px-8 py-4 text-[10px] font-black text-zinc-500 uppercase tracking-[0.4em]">Status</th>
+                  <th className="px-8 py-4 text-[10px] font-black text-zinc-500 uppercase tracking-[0.4em]">Interesse</th>
+                  <th className="px-8 py-4 text-[10px] font-black text-zinc-500 uppercase tracking-[0.4em]">Oferta</th>
+                  <th className="px-8 py-4 text-[10px] font-black text-zinc-500 uppercase tracking-[0.4em]">Origem</th>
+                  <th className="px-8 py-4 text-[10px] font-black text-zinc-500 uppercase tracking-[0.4em]">Inscrito em</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {waitlist.map((w, i) => (
+                  <tr key={`${w.email || 'sem-email'}-${i}`} className="hover:bg-white/5 transition-all">
+                    <td className="px-8 py-4 font-bold text-white">{w.email || '— (descadastrado)'}</td>
+                    <td className="px-8 py-4 text-zinc-300">{WAITLIST_STATUS_LABEL[w.status] || w.status}</td>
+                    <td className="px-8 py-4 text-zinc-400">{w.interesse || '—'}</td>
+                    <td className="px-8 py-4 text-zinc-400">{w.oferta || '—'}</td>
+                    <td className="px-8 py-4 text-zinc-400">{w.origem || '—'}</td>
+                    <td className="px-8 py-4 text-zinc-400">
+                      {w.criadoEm ? new Date(w.criadoEm).toLocaleDateString('pt-BR') : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <div className="relative group">

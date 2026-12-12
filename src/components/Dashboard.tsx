@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   BarChart as BarChartIcon,
   TrendingUp, 
@@ -9,7 +9,6 @@ import {
   ArrowDownRight,
   PieChart as PieChartIcon,
   ShieldCheck,
-  FileText,
   RefreshCw,
   Clock,
   Search,
@@ -19,7 +18,6 @@ import {
   Wallet,
   Trash2,
   Upload,
-  Image as ImageIcon,
   Cpu,
   Lock,
   Target
@@ -37,10 +35,26 @@ import {
   PieChart,
   Pie
 } from 'recharts';
-import { useDropzone } from 'react-dropzone';
-import { Asset, Dividend, PortfolioSummary, Report, Transaction } from '../types';
+import { Asset, Dividend, PortfolioSummary, Report, Transaction, UserProfile } from '../types';
+import { manualAssetsTotal, todayInSaoPaulo } from '../lib/ledger';
+import {
+  assessDividendBase,
+  dedupeDividends,
+  dividendTotal,
+  filterUserReceivedDividends,
+  isAnnouncedStatus,
+  last12MonthsWindow,
+  safePercent,
+  sumAnnouncedDividends,
+  yieldOnCost,
+} from '../lib/ledger/income';
+import { marketStatus as computeMarketStatus } from '../lib/marketHours';
 import { geminiService } from '../services/geminiService';
+import { marketService } from '../services/marketService';
 import { portfolioService } from '../services/portfolioService';
+import { Performance } from './Performance';
+import { MonthlySummary } from './MonthlySummary';
+import { B3ImportPanel } from './B3ImportPanel';
 import { auth } from '../firebase';
 
 interface DashboardProps {
@@ -56,7 +70,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
   const [isUpdatingPrices, setIsUpdatingPrices] = useState(false);
   const [isIntegrityOk, setIsIntegrityOk] = useState<boolean | null>(null);
   const [isRepairing, setIsRepairing] = useState(false);
-  const [isSyncingB3, setIsSyncingB3] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
   const [dividendAnalysis, setDividendAnalysis] = useState<string>('');
@@ -68,40 +81,26 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
   const [lastSync, setLastSync] = useState<Date | null>(null);
   const [showB3Modal, setShowB3Modal] = useState(false);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
-  const [b3Text, setB3Text] = useState('');
-  const [marketStatus, setMarketStatus] = useState<{ isOpen: boolean; message: string }>({ isOpen: false, message: 'Verificando...' });
-  const [summary, setSummary] = useState<PortfolioSummary>({
-    totalInvested: 0,
-    currentValue: 0,
-    totalProfit: 0,
-    profitPercentage: 0,
-    monthlyDividends: 0,
-    predictedDividends: 0,
-    avgYieldOnCost: 0,
-    avgDividendYield: 0
+  // Outros ativos manuais (rodada 3): entram no Patrimônio Total, mas não
+  // no lucro/yield (saldo digitado, sem custo nem cotação automática).
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  useEffect(() => {
+    const user = auth.currentUser;
+    if (!user) return;
+    return portfolioService.subscribeToProfile(user.uid, setProfile);
+  }, []);
+  const manualTotal = manualAssetsTotal(profile?.outrosAtivos);
+  const [marketStatus, setMarketStatus] = useState(() => computeMarketStatus());
+  // Carimbo REAL da cotação (servidor/brapi), não o relógio local:
+  // "atualizado às HH:MM" + sinal de cache vencido (degradação de cota).
+  const [quotesMeta, setQuotesMeta] = useState<{ updatedAt: string | null; stale: boolean }>({
+    updatedAt: null,
+    stale: false,
   });
 
   useEffect(() => {
-    // Check B3 Market Hours (10:00 - 18:00 BRT, Mon-Fri)
-    const checkMarket = () => {
-      const now = new Date();
-      // Convert to BRT (UTC-3)
-      const brtOffset = -3;
-      const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
-      const brt = new Date(utc + (3600000 * brtOffset));
-      
-      const day = brt.getDay();
-      const hour = brt.getHours();
-      const isWeekday = day >= 1 && day <= 5;
-      const isWorkingHours = hour >= 10 && hour < 18;
-      
-      if (isWeekday && isWorkingHours) {
-        setMarketStatus({ isOpen: true, message: 'Mercado Aberto (B3)' });
-      } else {
-        setMarketStatus({ isOpen: false, message: isWeekday ? 'Mercado Fechado (B3)' : 'Fim de Semana (B3)' });
-      }
-    };
-
+    // Pregão B3 seg–sex 10h–18h (SP), com feriados — ver lib/marketHours.
+    const checkMarket = () => setMarketStatus(computeMarketStatus());
     checkMarket();
     const interval = setInterval(checkMarket, 60000);
     return () => clearInterval(interval);
@@ -132,89 +131,106 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     }
   }, [transactions.length, !!auth.currentUser]);
 
+  // Cards recalculam a cada mudança de preço/quantidade/provento:
+  // dependência nos arrays inteiros, não só nos lengths (antes cotação
+  // nova sem mudar contagem deixava os cards velhos — auditoria bug 3).
+  const calc = useMemo(() => {
+    const today = todayInSaoPaulo();
+    const clampQty = (a: Asset) => (Number.isFinite(a.quantity) && a.quantity > 0 ? a.quantity : 0);
+    const totalInvested = assets.reduce(
+      (acc, a) => acc + Math.max(0, clampQty(a) * (Number.isFinite(a.averagePrice) ? a.averagePrice : 0)),
+      0,
+    );
+    const currentValue = assets.reduce(
+      (acc, a) => acc + clampQty(a) * (Number.isFinite(a.currentPrice) && a.currentPrice > 0 ? a.currentPrice : 0),
+      0,
+    );
+    const totalProfit = currentValue - totalInvested;
+    const base = assessDividendBase({ dividends, transactions, today });
+    // % de lucro só com base completa: abertura pelo fechamento/posição
+    // parcial faria o % medir variação desde a referência, não lucro.
+    const profitPercentage = base.complete
+      ? safePercent(totalProfit, totalInvested)
+      : null;
+
+    // Recebido 12m: soma do amount (total) dos PAID/RECEIVED do usuário,
+    // deduplicado B3 × brapi, sem multiplicar por quantidade e sem zerar
+    // ticker sem asset (auditoria bug 1).
+    const { from: from12m } = last12MonthsWindow(today);
+    const received12m = filterUserReceivedDividends(dividends, transactions)
+      .filter((d) => d.date.slice(0, 10) >= from12m && d.date.slice(0, 10) <= today)
+      .reduce((acc, d) => acc + dividendTotal(d), 0);
+
+    // Anunciados a receber: status que a brapi produz (ANNOUNCED, além de
+    // PREDICTED legado) com pagamento de hoje em diante — não é previsão.
+    const announcedToReceive = sumAnnouncedDividends(dividends, { from: today });
+
+    const yoc = yieldOnCost({ dividends, transactions, totalCost: totalInvested, today });
+
+    const safePrice = (a: Asset) =>
+      Number.isFinite(a.currentPrice) && a.currentPrice > 0 ? a.currentPrice : 0;
+    const totalStocks = assets.filter(a => a.type === 'STOCK').reduce((acc, a) => acc + clampQty(a) * safePrice(a), 0);
+    const totalFIIs = assets.filter(a => a.type === 'FII').reduce((acc, a) => acc + clampQty(a) * safePrice(a), 0);
+
+    // DY médio ponderado da carteira: só com base completa, 12 meses de
+    // histórico e DY conhecido cobrindo (quase) todo o valor atual —
+    // renormalizar sobre 1 de 26 ativos chamava o DY dele de DY da
+    // carteira. Sem cobertura, "base incompleta", sem número.
+    const withDy = assets.filter(
+      (a) => clampQty(a) > 0 && safePrice(a) > 0 && Number.isFinite(a.dividendYield),
+    );
+    const dyValue = withDy.reduce((acc, a) => acc + clampQty(a) * safePrice(a), 0);
+    const avgDividendYield =
+      base.complete &&
+      base.hasFull12MonthHistory &&
+      currentValue > 0 &&
+      dyValue >= currentValue * 0.99
+        ? withDy.reduce(
+            (acc, a) => acc + (a.dividendYield as number) * ((clampQty(a) * safePrice(a)) / dyValue),
+            0,
+          )
+        : null;
+
+    const summary: PortfolioSummary = {
+      totalInvested,
+      currentValue,
+      totalProfit,
+      profitPercentage: profitPercentage ?? 0,
+      // Campos legados do tipo: monthlyDividends = TOTAL recebido nos
+      // últimos 12 meses (rótulo do card diz isso; não é média mensal);
+      // predictedDividends = anunciados a receber (ANNOUNCED/PREDICTED).
+      monthlyDividends: received12m,
+      predictedDividends: announcedToReceive,
+      avgYieldOnCost: yoc.pct ?? undefined,
+      avgDividendYield: avgDividendYield ?? undefined,
+      totalStocks,
+      totalFIIs,
+    };
+    return { summary, base, yoc, profitPercentage, received12m, announcedToReceive, today };
+  }, [assets, dividends, transactions]);
+  const summary = calc.summary;
+
+  // Insights de IA: só quando o conjunto de tickers muda (preço novo não
+  // deve gastar cota de IA a cada tick).
+  const symbolsKey = assets.map((a) => a.symbol).sort().join(',');
+  const assetsForInsightsRef = useRef(assets);
+  assetsForInsightsRef.current = assets;
   useEffect(() => {
-    if (assets.length > 0) {
-      const totalInvested = assets.reduce((acc, a) => acc + (a.quantity * a.averagePrice), 0);
-      const currentValue = assets.reduce((acc, a) => acc + (a.quantity * a.currentPrice), 0);
-      const totalProfit = currentValue - totalInvested;
-      const profitPercentage = totalInvested > 0 ? (totalProfit / totalInvested) * 100 : 0;
-      
-      // User requested logic for 12 months
-      const getDividendosUltimos12Meses = (divs: Dividend[]) => {
-        const hoje = new Date();
-        const limite = new Date();
-        limite.setFullYear(hoje.getFullYear() - 1);
-        return divs.filter(d => new Date(d.date) >= limite && d.status === 'PAID');
-      };
-
-      const divs12m = getDividendosUltimos12Meses(dividends);
-      
-      const totalDividends12m = divs12m.reduce((acc, d) => {
-        const asset = assets.find(a => a.symbol === d.symbol);
-        const perShare = d.amountPerShare || (d.quantity > 0 ? d.amount / d.quantity : d.amount);
-        return acc + (perShare * (asset?.quantity || 0));
-      }, 0);
-
-      const monthlyDividends = totalDividends12m / 12;
-
-      const predictedDividends = dividends
-        .filter(d => {
-          const now = new Date();
-          const dDate = new Date(d.date);
-          return dDate.getMonth() === now.getMonth() && dDate.getFullYear() === now.getFullYear() && d.status === 'PREDICTED';
-        })
-        .reduce((acc, d) => {
-          const asset = assets.find(a => a.symbol === d.symbol);
-          const perShare = d.amountPerShare || (d.quantity > 0 ? d.amount / d.quantity : d.amount);
-          return acc + (perShare * (asset?.quantity || 0));
-        }, 0);
-
-      const totalDividends = dividends.filter(d => d.status === 'PAID').reduce((acc, d) => {
-        const asset = assets.find(a => a.symbol === d.symbol);
-        const perShare = d.amountPerShare || (d.quantity > 0 ? d.amount / d.quantity : d.amount);
-        return acc + (perShare * (asset?.quantity || 0));
-      }, 0);
-      
-      const avgYieldOnCost = totalInvested > 0 ? (totalDividends / totalInvested) * 100 : 0;
-
-      const totalStocks = assets.filter(a => a.type === 'STOCK').reduce((acc, a) => acc + (a.quantity * a.currentPrice), 0);
-      const totalFIIs = assets.filter(a => a.type === 'FII').reduce((acc, a) => acc + (a.quantity * a.currentPrice), 0);
-
-      // Calculate Average Dividend Yield (weighted by current value)
-      const avgDividendYield = currentValue > 0 ? assets.reduce((acc, a) => {
-        const weight = (a.quantity * a.currentPrice) / currentValue;
-        return acc + ((a.dividendYield || 0) * weight);
-      }, 0) : 0;
-
-      setSummary({
-        totalInvested,
-        currentValue,
-        totalProfit,
-        profitPercentage,
-        monthlyDividends,
-        predictedDividends,
-        avgYieldOnCost,
-        avgDividendYield,
-        totalStocks,
-        totalFIIs
-      });
-
-      const fetchInsights = async () => {
-        try {
-          const newReports = await geminiService.fetchAssetReports(assets);
+    if (!symbolsKey) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const newReports = await geminiService.fetchAssetReports(assetsForInsightsRef.current);
+        if (!cancelled) {
           setMarketReports(newReports);
-          
           setIsQuotaExceeded(false);
-        } catch (error: any) {
-          if (error.message === 'QUOTA_EXCEEDED') {
-            setIsQuotaExceeded(true);
-          }
         }
-      };
-
-      fetchInsights();
-    }
-  }, [assets.length, dividends.length]);
+      } catch (error: any) {
+        if (!cancelled && error.message === 'QUOTA_EXCEEDED') setIsQuotaExceeded(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [symbolsKey]);
 
   const handleAnalyzeDividends = async () => {
     setIsAnalyzingDividends(true);
@@ -242,13 +258,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     });
   }, [dividends]);
 
-  const cards = [
-    { label: 'Patrimônio Total', value: summary.currentValue, icon: Wallet, color: 'bg-emerald-500', isCurrency: true, isPercentage: false },
-    { label: 'Lucro/Prejuízo', value: summary.totalProfit, icon: summary.totalProfit >= 0 ? ArrowUpRight : ArrowDownRight, color: summary.totalProfit >= 0 ? 'bg-emerald-500' : 'bg-red-500', trend: summary.profitPercentage, isCurrency: true, isPercentage: false },
-    { label: 'Dividendos (Ano)', value: summary.monthlyDividends, icon: CircleDollarSign, color: 'bg-amber-500', isCurrency: true, isPercentage: false },
-    { label: 'Yield on Cost Médio', value: summary.avgYieldOnCost || 0, icon: BarChartIcon, color: 'bg-emerald-400', isCurrency: false, isPercentage: true },
-    { label: 'Dividend Yield Médio', value: summary.avgDividendYield || 0, icon: TrendingUp, color: 'bg-blue-400', isCurrency: false, isPercentage: true },
-    { label: 'Dividendos Previstos', value: summary.predictedDividends, icon: Clock, color: 'bg-blue-500', isCurrency: true, isPercentage: false },
+  const cards: Array<{
+    label: string; value: number; icon: typeof Wallet; color: string;
+    isCurrency: boolean; isPercentage: boolean; trend?: number;
+    display?: string; note?: string;
+  }> = [
+    { label: manualTotal > 0 ? 'Patrimônio Total (incl. outros ativos)' : 'Patrimônio Total', value: summary.currentValue + manualTotal, icon: Wallet, color: 'bg-emerald-500', isCurrency: true, isPercentage: false },
+    { label: 'Lucro/Prejuízo', value: summary.totalProfit, icon: summary.totalProfit >= 0 ? ArrowUpRight : ArrowDownRight, color: summary.totalProfit >= 0 ? 'bg-emerald-500' : 'bg-red-500', trend: calc.profitPercentage ?? undefined, isCurrency: true, isPercentage: false, note: calc.profitPercentage == null ? (calc.base.complete ? 'sem custo registrado' : 'base incompleta — % não calculado') : undefined },
+    { label: 'Dividendos recebidos (12 meses)', value: calc.received12m, icon: CircleDollarSign, color: 'bg-amber-500', isCurrency: true, isPercentage: false, note: calc.base.hasFull12MonthHistory ? undefined : `histórico de ${calc.base.historyMonths} ${calc.base.historyMonths === 1 ? 'mês' : 'meses'}` },
+    { label: 'Yield on Cost (12 meses)', value: summary.avgYieldOnCost ?? 0, icon: BarChartIcon, color: 'bg-emerald-400', isCurrency: false, isPercentage: true, display: summary.avgYieldOnCost == null ? '—' : undefined, note: summary.avgYieldOnCost == null ? 'base incompleta' : undefined },
+    { label: 'Dividend Yield Médio', value: summary.avgDividendYield ?? 0, icon: TrendingUp, color: 'bg-blue-400', isCurrency: false, isPercentage: true, display: summary.avgDividendYield == null ? '—' : undefined, note: summary.avgDividendYield == null ? 'base incompleta' : undefined },
+    { label: 'Anunciados a receber', value: calc.announcedToReceive, icon: Clock, color: 'bg-blue-500', isCurrency: true, isPercentage: false, note: 'pagamentos futuros já declarados' },
   ];
 
   useEffect(() => {
@@ -260,96 +280,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     }
   }, [assets.length, !!auth.currentUser]);
 
-  const onDrop = async (acceptedFiles: File[]) => {
-    if (acceptedFiles.length === 0) return;
-    
-    const file = acceptedFiles[0];
-    const reader = new FileReader();
-    
-    reader.onload = async () => {
-      const base64 = (reader.result as string).split(',')[1];
-      setIsSyncingB3(true);
-      try {
-        const user = auth.currentUser;
-        if (!user) return;
-        
-        const result = await geminiService.parseB3Statement({
-          data: base64,
-          mimeType: file.type
-        });
-        
-        await processB3Result(result, user.uid);
-        setShowB3Modal(false);
-        setShowWelcomeModal(false);
-      } catch (error) {
-        console.error("Error parsing image:", error);
-        alert("Erro ao processar imagem. Tente colar o texto ou usar outra imagem.");
-      } finally {
-        setIsSyncingB3(false);
-      }
-    };
-    
-    reader.readAsDataURL(file);
-  };
-
-  const { getRootProps, getInputProps, isDragActive } = useDropzone({ 
-    onDrop,
-    accept: {
-      'image/*': ['.jpeg', '.jpg', '.png']
-    },
-    multiple: false
-  });
-
-  const processB3Result = async (result: any, uid: string) => {
-    const { assets: b3Assets, transactions, dividends: b3Dividends } = result;
-    let syncCount = 0;
-
-    if (transactions && transactions.length > 0) {
-      await portfolioService.bulkAddTransactions(uid, transactions as any);
-      syncCount += transactions.length;
-    } else if (b3Assets && b3Assets.length > 0) {
-      const initialTransactions = b3Assets.map((a: any) => ({
-        symbol: a.symbol!,
-        type: 'BUY' as const,
-        quantity: a.quantity!,
-        price: a.averagePrice || 0,
-        date: new Date().toISOString()
-      }));
-      await portfolioService.bulkAddTransactions(uid, initialTransactions);
-      syncCount += b3Assets.length;
-    }
-
-    if (b3Dividends && b3Dividends.length > 0) {
-      await portfolioService.syncDividends(uid, b3Dividends as any);
-      syncCount += b3Dividends.length;
-    }
-
-    if (syncCount > 0) {
-      alert(`${syncCount} itens sincronizados com sucesso!`);
-    } else {
-      alert('Nenhuma informação reconhecida no arquivo/texto fornecido.');
-    }
-  };
-
-  const handleB3Sync = async () => {
-    const user = auth.currentUser;
-    if (!user || !b3Text.trim()) return;
-    const uid = user.uid;
-    setIsSyncingB3(true);
-    try {
-      const result = await geminiService.parseB3Statement(b3Text);
-      await processB3Result(result, uid);
-      setShowB3Modal(false);
-      setShowWelcomeModal(false);
-      setB3Text('');
-    } catch (error) {
-      console.error("Error syncing B3:", error);
-      alert('Erro ao sincronizar com B3. Verifique o formato do texto.');
-    } finally {
-      setIsSyncingB3(false);
-    }
-  };
-
   const handleFullSync = async (isBackground = false) => {
     const user = auth.currentUser;
     if (!user || assets.length === 0 || isSyncing) return;
@@ -357,20 +287,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     
     setIsSyncing(true);
     try {
-      // 1. Update Prices
-      const prices = await geminiService.fetchCurrentPrices(assets);
+      // 1. Update Prices (com carimbo real do servidor p/ "atualizado às")
+      const { prices, updatedAt, stale } = await marketService.fetchPricesWithMeta(assets);
       if (prices.length > 0) {
         await portfolioService.updateAssetPrices(uid, prices);
+        setQuotesMeta({ updatedAt, stale });
       }
 
       // 2. Update Indicators
-      const indicators = await geminiService.fetchAssetIndicators(assets);
+      const indicators = await marketService.fetchAssetIndicators(assets);
       if (indicators.length > 0) {
         await portfolioService.updateAssetIndicators(uid, indicators);
       }
 
-      // 3. Predict Dividends (Silent)
-      const predictions = await geminiService.predictDividends(assets);
+      // 3. Dividendos declarados (brapi.dev) — pagos + anunciados (Silent)
+      const predictions = await marketService.fetchDividendsForAssets(assets);
       const formattedPredictions = predictions.map(p => {
         const asset = assets.find(a => a.symbol === p.symbol);
         return {
@@ -428,54 +359,94 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
     }
   }, [assets.length, !!auth.currentUser]);
 
+  // Revalidação LEVE de cotações durante o pregão (só preços, sem IA nem
+  // dividendos): a cada 20 min — alinhada ao TTL do cache no servidor,
+  // então não gasta cota extra da brapi — e ao voltar para a aba se o
+  // carimbo estiver velho. Fora do pregão não busca: o preço salvo é o
+  // último fechamento e a tela diz isso. (Validação Claude, follow-up 5:
+  // TTL 20 min, degradação com "atualizado em", cota grátis não sustenta
+  // intraday mais rápido que isso.)
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
+  const quotesMetaRef = useRef(quotesMeta);
+  quotesMetaRef.current = quotesMeta;
+  useEffect(() => {
+    let cancelled = false;
+    const refreshQuotes = async () => {
+      const user = auth.currentUser;
+      const current = assetsRef.current;
+      if (!user || current.length === 0) return;
+      if (!computeMarketStatus().isOpen) return;
+      const stamp = quotesMetaRef.current.updatedAt;
+      if (stamp && Date.now() - new Date(stamp).getTime() < 20 * 60 * 1000) return;
+      try {
+        const meta = await marketService.fetchPricesWithMeta(current);
+        if (cancelled || meta.prices.length === 0) return;
+        await portfolioService.updateAssetPrices(user.uid, meta.prices);
+        if (!cancelled) setQuotesMeta({ updatedAt: meta.updatedAt, stale: meta.stale });
+      } catch (e) {
+        console.warn('Revalidação de cotações falhou (mantendo preços salvos):', e);
+      }
+    };
+    const interval = setInterval(refreshQuotes, 20 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshQuotes();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, []);
+
   const chartData = assets.map(a => ({
     name: a.symbol,
     value: a.quantity * a.currentPrice,
     color: a.type === 'STOCK' ? '#10b981' : '#3b82f6'
   })).sort((a, b) => b.value - a.value).slice(0, 5);
 
-  const dividendData = dividends
-    .filter(d => new Date(d.date).getFullYear() === new Date().getFullYear())
-    .reduce((acc: any[], d) => {
-      const month = new Date(d.date).toLocaleString('pt-BR', { month: 'short' });
-      const asset = assets.find(a => a.symbol === d.symbol);
-      const amount = d.amount * (asset?.quantity || 0);
-      
-      const existing = acc.find(item => item.month === month);
-      if (existing) {
-        existing.amount += amount;
-      } else {
-        acc.push({ month, amount });
-      }
-      return acc;
-    }, []);
+  const dividendData = (() => {
+    const year = new Date().getFullYear();
+    const byMonth = new Map<number, number>();
+    for (const d of filterUserReceivedDividends(dividends, transactions)) {
+      const day = d.date.slice(0, 10);
+      if (Number(day.slice(0, 4)) !== year) continue;
+      const monthIdx = Number(day.slice(5, 7)) - 1;
+      byMonth.set(monthIdx, (byMonth.get(monthIdx) ?? 0) + dividendTotal(d));
+    }
+    return [...byMonth.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([monthIdx, amount]) => ({
+        month: new Date(year, monthIdx, 1).toLocaleString('pt-BR', { month: 'short' }),
+        amount,
+      }));
+  })();
 
   const COLORS = ['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
 
   const [showTools, setShowTools] = useState(false);
 
   const upcomingDividends = useMemo(() => {
-    const now = new Date();
-    return dividends
-      .filter(d => new Date(d.date) >= now)
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+    const today = new Date().toISOString().slice(0, 10);
+    return dedupeDividends(dividends.filter((d) => isAnnouncedStatus(d.status)))
+      .filter((d) => d.date.slice(0, 10) >= today)
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
       .slice(0, 3);
   }, [dividends]);
 
-  const monthlyPrediction = useMemo(() => {
+  // A receber neste mês: só anunciado declarado (ANNOUNCED/PREDICTED),
+  // pelo total do provento — não é previsão nem amount × quantidade.
+  const monthlyAnnounced = useMemo(() => {
     const now = new Date();
-    const currentMonth = now.getMonth();
-    const currentYear = now.getFullYear();
-    return dividends
-      .filter(d => {
-        const dDate = new Date(d.date);
-        return dDate.getMonth() === currentMonth && dDate.getFullYear() === currentYear;
-      })
-      .reduce((acc, d) => {
-        const asset = assets.find(a => a.symbol === d.symbol);
-        return acc + (d.amount * (asset?.quantity || 0));
-      }, 0);
-  }, [dividends, assets]);
+    const prefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    return sumAnnouncedDividends(dividends, {
+      from: `${prefix}-01`,
+      to: `${prefix}-31`,
+    });
+  }, [dividends]);
 
   return (
     <div className="space-y-6 md:space-y-10 pb-20">
@@ -513,10 +484,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
               className="flex items-center gap-3 px-8 py-4 bg-white/5 backdrop-blur-xl border border-white/10 text-white rounded-2xl text-xs font-black uppercase tracking-[0.2em] hover:bg-white/10 transition-all shadow-2xl active:scale-95"
             >
               <RefreshCw size={18} />
-              <span>Conectar B3</span>
+              <span>Importar da B3</span>
             </button>
           </div>
         </header>
+
+      {/* Resumo mensal IA (rodada 6) — extrato explicado do mês fechado */}
+      <MonthlySummary assets={assets} transactions={transactions} dividends={dividends} />
 
       {/* Market Status Bar - Only for Admin */}
       {isAdmin && (
@@ -530,7 +504,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                   <span className={`text-[10px] font-black uppercase tracking-[0.3em] ${marketStatus.isOpen ? 'text-emerald-400' : 'text-red-400'}`}>
                     {marketStatus.isOpen ? 'MERCADO ABERTO' : 'MERCADO FECHADO'}
                   </span>
-                  <span className="text-[8px] font-bold text-zinc-500 uppercase tracking-widest">B3 - BRASIL BOLSA BALCÃO</span>
+                  <span className="text-[8px] font-bold text-zinc-500 uppercase tracking-widest">{marketStatus.message}</span>
                 </div>
               </div>
               
@@ -543,7 +517,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                 <span className="text-[10px] font-black text-zinc-400 uppercase tracking-[0.2em]">SISTEMA PROTEGIDO</span>
               </div>
 
-              {lastSync && (
+              {(quotesMeta.updatedAt || lastSync) && (
                 <>
                   <div className="hidden md:block h-6 w-[1px] bg-white/10" />
                   <div className="flex items-center gap-3">
@@ -551,7 +525,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       <Clock size={16} className="text-zinc-500" />
                     </div>
                     <span className="text-[11px] font-black text-zinc-500 uppercase tracking-[0.3em]">
-                      ÚLTIMO SYNC: {lastSync.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                      {quotesMeta.updatedAt
+                        ? `COTAÇÕES ATUALIZADAS ÀS ${new Date(quotesMeta.updatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })} (COM ATRASO)${quotesMeta.stale ? ' · CACHE — FONTE INDISPONÍVEL' : ''}`
+                        : `ÚLTIMO SYNC: ${lastSync!.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
                     </span>
                   </div>
                 </>
@@ -595,9 +571,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
               </div>
               
               <div className="space-y-0.5">
-                <p className="text-blue-100/70 font-black uppercase tracking-widest text-[9px]">Previsão de Recebimento</p>
+                <p className="text-blue-100/70 font-black uppercase tracking-widest text-[9px]">A receber neste mês (anunciado)</p>
                 <h2 className="text-2xl md:text-3xl font-black text-white leading-none tracking-tighter">
-                  R$ {monthlyPrediction.toFixed(2)}
+                  R$ {monthlyAnnounced.toFixed(2)}
                 </h2>
               </div>
               <p className="text-blue-100/80 font-medium max-w-md leading-relaxed text-sm">
@@ -607,7 +583,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
               </p>
             </div>
             
-            <div className="bg-white/5 backdrop-blur-xl p-5 rounded-2xl border border-white/10 min-w-[240px] shadow-2xl">
+            <div className="bg-white/5 backdrop-blur-xl p-5 rounded-2xl border border-white/10 w-full md:w-auto md:min-w-[240px] shadow-2xl">
               <div className="flex items-center justify-between mb-4">
                 <p className="text-blue-100/60 text-[8px] font-black uppercase tracking-[0.2em]">Agenda Próxima</p>
                 <div className="p-1.5 bg-white/10 rounded-lg">
@@ -627,8 +603,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       </div>
                     </div>
                     <div className="text-right">
-                      <p className="text-[11px] font-black text-emerald-300">R$ {(d.amount * (assets.find(a => a.symbol === d.symbol)?.quantity || 0)).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
-                      <p className="text-[8px] text-blue-200/40 font-black uppercase tracking-widest mt-0.5">R$ {d.amount.toFixed(2)} / cota</p>
+                      <p className="text-[11px] font-black text-emerald-300">R$ {dividendTotal(d).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
+                      <p className="text-[8px] text-blue-200/40 font-black uppercase tracking-widest mt-0.5">R$ {(d.amountPerShare || (d.quantity > 0 ? dividendTotal(d) / d.quantity : 0)).toFixed(4)} / cota</p>
                     </div>
                   </div>
                 )) : (
@@ -753,102 +729,35 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
         )}
       </div>
 
-      {/* B3 Sync Modal */}
+      {/* Importação oficial da B3 por arquivo (sem senha/sincronização) */}
       <AnimatePresence>
         {showB3Modal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="bg-zinc-900/90 backdrop-blur-2xl border border-zinc-800/50 w-full max-w-2xl rounded-[3rem] p-10 shadow-2xl relative overflow-hidden max-h-[90vh] overflow-y-auto"
+              className="bg-zinc-900/95 backdrop-blur-2xl border border-zinc-800/50 w-full max-w-3xl rounded-[2rem] md:rounded-[3rem] p-6 md:p-10 shadow-2xl relative overflow-hidden max-h-[92vh] overflow-y-auto"
             >
-              <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/5 blur-[100px] rounded-full -mr-32 -mt-32" />
-              
-              <div className="flex justify-between items-start mb-10 relative z-10">
+              <div className="flex justify-between items-start mb-8 relative z-10">
                 <div className="flex items-center gap-4">
-                  <div className="p-4 bg-blue-500/10 rounded-2xl border border-blue-500/10">
-                    <RefreshCw size={28} className="text-blue-500" />
+                  <div className="p-4 bg-emerald-500/10 rounded-2xl border border-emerald-500/10">
+                    <Upload size={28} className="text-emerald-500" />
                   </div>
                   <div>
-                    <h2 className="text-2xl font-black text-white tracking-tight">Sincronizar B3</h2>
-                    <p className="text-zinc-500 text-[10px] font-black uppercase tracking-[0.2em] mt-1">Integração Inteligente via IA</p>
+                    <h2 className="text-2xl font-black text-white tracking-tight">Importar da B3</h2>
+                    <p className="text-zinc-500 text-[10px] font-black uppercase tracking-[0.2em] mt-1">Arquivo oficial · sem senha</p>
                   </div>
                 </div>
-                <button 
-                  onClick={() => setShowB3Modal(false)} 
+                <button
+                  onClick={() => setShowB3Modal(false)}
                   className="p-3 bg-zinc-800/50 hover:bg-zinc-800 rounded-2xl text-zinc-500 hover:text-white transition-all"
+                  aria-label="Fechar importação da B3"
                 >
                   <X size={20} />
                 </button>
               </div>
-
-              <div className="space-y-8 relative z-10">
-                <div className="bg-blue-500/5 border border-blue-500/10 p-6 rounded-[2rem]">
-                  <div className="flex gap-4">
-                    <div className="w-8 h-8 bg-blue-500/20 rounded-xl flex items-center justify-center shrink-0">
-                      <Sparkles size={16} className="text-blue-400" />
-                    </div>
-                    <p className="text-xs text-blue-200/70 leading-relaxed font-medium">
-                      Acesse a <a href="https://www.investidor.b3.com.br/login" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline font-black hover:text-blue-300 transition-colors">Área do Investidor B3</a>. Você pode colar o texto da sua posição ou fazer upload de um print/foto do seu extrato.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-2 px-2">
-                      <FileText size={14} className="text-zinc-500" />
-                      <span className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Opção 1: Texto</span>
-                    </div>
-                    <textarea
-                      value={b3Text}
-                      onChange={(e) => setB3Text(e.target.value)}
-                      placeholder="Cole aqui o texto do seu extrato B3..."
-                      className="w-full h-48 bg-zinc-950/50 border border-zinc-800/50 rounded-[2rem] p-6 text-zinc-300 focus:outline-none focus:border-blue-500/50 transition-all resize-none font-mono text-[10px] leading-relaxed"
-                    />
-                  </div>
-
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-2 px-2">
-                      <ImageIcon size={14} className="text-zinc-500" />
-                      <span className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Opção 2: Imagem</span>
-                    </div>
-                    <div 
-                      {...getRootProps()} 
-                      className={`w-full h-48 border-2 border-dashed rounded-[2rem] flex flex-col items-center justify-center gap-4 transition-all cursor-pointer p-6 text-center
-                        ${isDragActive ? 'border-blue-500 bg-blue-500/10' : 'border-zinc-800 bg-zinc-950/30 hover:border-zinc-700 hover:bg-zinc-950/50'}`}
-                    >
-                      <input {...getInputProps()} />
-                      <div className="p-4 bg-zinc-900 rounded-2xl">
-                        <Upload size={24} className={isDragActive ? 'text-blue-500' : 'text-zinc-500'} />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-zinc-300">Arraste ou clique</p>
-                        <p className="text-[10px] text-zinc-500 mt-1 uppercase tracking-tighter">JPG, PNG (Max 5MB)</p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={handleB3Sync}
-                  disabled={isSyncingB3 || !b3Text.trim()}
-                  className="w-full bg-blue-600 text-white font-black py-5 rounded-[2rem] hover:bg-blue-500 transition-all disabled:opacity-50 flex items-center justify-center gap-3 shadow-xl shadow-blue-600/20 active:scale-[0.98]"
-                >
-                  {isSyncingB3 ? (
-                    <>
-                      <RefreshCw size={20} className="animate-spin" />
-                      <span className="uppercase tracking-[0.2em] text-xs">Processando com IA...</span>
-                    </>
-                  ) : (
-                    <>
-                      <RefreshCw size={20} />
-                      <span className="uppercase tracking-[0.2em] text-xs">Sincronizar Texto</span>
-                    </>
-                  )}
-                </button>
-              </div>
+              <B3ImportPanel transactions={transactions} dividends={dividends} compact />
             </motion.div>
           </div>
         )}
@@ -883,7 +792,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
 
                 <div className="bg-white/5 border border-white/5 p-6 rounded-3xl text-left space-y-4">
                   <p className="text-sm text-zinc-300 leading-relaxed">
-                    Detectamos que sua carteira ainda está vazia. Para começar, você pode importar seus dados diretamente da B3 ou adicionar ativos manualmente.
+                    Detectamos que sua carteira ainda está vazia. Para começar, você pode importar o extrato oficial baixado da B3 ou adicionar ativos manualmente.
                   </p>
                   <div className="flex flex-col gap-3">
                     <button 
@@ -891,7 +800,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       className="w-full bg-blue-600 hover:bg-blue-500 text-white font-black py-4 rounded-2xl transition-all flex items-center justify-center gap-3 group"
                     >
                       <RefreshCw size={18} className="group-hover:rotate-180 transition-transform duration-500" />
-                      <span className="uppercase tracking-widest text-xs">Importar da B3 agora</span>
+                      <span className="uppercase tracking-widest text-xs">Importar extrato da B3</span>
                     </button>
                     <button 
                       onClick={() => setShowWelcomeModal(false)}
@@ -928,6 +837,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
         </motion.div>
       )}
 
+      {calc.base.warning && (
+        <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl">
+          <p className="text-sm font-medium text-amber-400">{calc.base.warning}</p>
+        </div>
+      )}
+
       {/* Summary Cards */}
       <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 md:gap-6">
         {cards.map((card, i) => (
@@ -958,15 +873,27 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
               <div className="space-y-1 md:space-y-2 relative z-10">
                 <p className="text-[9px] md:text-[10px] font-black text-zinc-500 uppercase tracking-[0.2em] md:tracking-[0.3em]">{card.label}</p>
                 <h3 className="text-lg md:text-xl font-black text-white tracking-tighter leading-none">
-                  {card.isPercentage 
-                    ? `${card.value.toFixed(2)}%` 
-                    : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact' }).format(card.value)}
+                  {card.display ??
+                    (card.isPercentage
+                      ? `${card.value.toFixed(2)}%`
+                      : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact' }).format(card.value))}
                 </h3>
+                {card.note && (
+                  <p className="text-[9px] font-bold text-amber-400/90 uppercase tracking-widest">{card.note}</p>
+                )}
               </div>
             </div>
           </motion.div>
         ))}
       </div>
+
+      {/* Rentabilidade XIRR × CDI/IPCA + evolução (snapshot diário) */}
+      <Performance
+        assets={assets}
+        transactions={transactions}
+        dividends={dividends}
+        profile={profile}
+      />
 
       {/* Charts Section */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -1041,7 +968,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                   <span className="text-[10px] md:text-xs font-black text-zinc-300 uppercase tracking-widest group-hover/item:text-white transition-colors truncate max-w-[80px] md:max-w-none">{item.name}</span>
                 </div>
                 <span className="text-[9px] md:text-[10px] font-black text-white bg-white/10 px-2 py-1 md:px-3 md:py-1.5 rounded-lg md:rounded-xl">
-                  {((item.value / summary.currentValue) * 100).toFixed(1)}%
+                  {summary.currentValue > 0 ? `${((item.value / summary.currentValue) * 100).toFixed(1)}%` : '—'}
                 </span>
               </div>
             ))}
@@ -1193,7 +1120,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                       <span className="text-sm font-black text-white">{item.name}</span>
                     </div>
                     <span className="text-sm font-black text-zinc-400">
-                      {((item.value / (summary.currentValue || 1)) * 100).toFixed(1)}%
+                      {summary.currentValue > 0 ? `${((item.value / summary.currentValue) * 100).toFixed(1)}%` : '—'}
                     </span>
                   </div>
                 ))}
@@ -1218,7 +1145,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
 
               <div className="space-y-4 relative z-10">
                 {[
-                  ...assets.filter(a => (a.targetPrice && a.currentPrice < a.targetPrice) || (a.profitGoal && ((a.currentPrice - a.averagePrice) / a.averagePrice * 100) >= a.profitGoal)).map(asset => ({
+                  ...assets.filter(a => (a.targetPrice && a.currentPrice < a.targetPrice) || (a.profitGoal && (a.averagePrice > 0 ? ((a.currentPrice - a.averagePrice) / a.averagePrice * 100) : -Infinity) >= a.profitGoal)).map(asset => ({
                     id: asset.id,
                     symbol: asset.symbol,
                     type: asset.targetPrice && asset.currentPrice < asset.targetPrice ? 'OPPORTUNITY' : 'GOAL',
@@ -1232,7 +1159,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ assets, dividends, transac
                   }))
                 ].length > 0 ? (
                   [
-                    ...assets.filter(a => (a.targetPrice && a.currentPrice < a.targetPrice) || (a.profitGoal && ((a.currentPrice - a.averagePrice) / a.averagePrice * 100) >= a.profitGoal)).map(asset => ({
+                    ...assets.filter(a => (a.targetPrice && a.currentPrice < a.targetPrice) || (a.profitGoal && (a.averagePrice > 0 ? ((a.currentPrice - a.averagePrice) / a.averagePrice * 100) : -Infinity) >= a.profitGoal)).map(asset => ({
                       id: asset.id,
                       symbol: asset.symbol,
                       type: asset.targetPrice && asset.currentPrice < asset.targetPrice ? 'OPPORTUNITY' : 'GOAL',
