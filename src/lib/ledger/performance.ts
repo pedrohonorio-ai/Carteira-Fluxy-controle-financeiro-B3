@@ -285,6 +285,11 @@ export function buildCashFlows(
   const complete = incompleteReasons.length === 0;
 
   const warnings: string[] = [];
+  if (base.referenceBasis) {
+    warnings.push(
+      `Rentabilidade desde a abertura do consolidado${base.openingDate ? ` (${base.openingDate.split('-').reverse().join('/')})` : ''}, sobre o valor de fechamento da abertura — não desde a compra original.`,
+    );
+  }
   // Entrada sem custo já tem aviso específico abaixo; o genérico cobre
   // provento órfão/anterior à compra e venda maior que a posição.
   if (base.reasons.length > 0 || oversoldSymbols.size > 0) {
@@ -506,4 +511,32 @@ export function contributionMarkers(
     .filter(([, net]) => net > 0)
     .map(([month, netBrl]) => ({ month, netBrl }))
     .sort((a, b) => (a.month < b.month ? -1 : 1));
+}
+
+
+/**
+ * Ponto inicial do gráfico de evolução: valor da abertura do
+ * consolidado (soma qty × preço de fechamento das aberturas da data
+ * mais antiga). Sem ele o gráfico começava no 1º snapshot (hoje) e
+ * parecia não ter histórico. null sem abertura registrada.
+ */
+export function openingPatrimonyPoint(
+  transactions: FlowTransaction[],
+): { date: string; total: number } | null {
+  const openings = transactions.filter(
+    (t) =>
+      t.type === 'BUY' &&
+      typeof t.importKey === 'string' &&
+      t.importKey.startsWith('b3-abertura:') &&
+      isIsoDate((t.date ?? '').slice(0, 10)) &&
+      t.quantity > 0 &&
+      Number.isFinite(t.price) &&
+      t.price > 0,
+  );
+  if (openings.length === 0) return null;
+  const date = openings.map((t) => t.date.slice(0, 10)).sort()[0]!;
+  const total = openings
+    .filter((t) => t.date.slice(0, 10) === date)
+    .reduce((acc, t) => acc + t.quantity * t.price, 0);
+  return total > 0 ? { date, total } : null;
 }

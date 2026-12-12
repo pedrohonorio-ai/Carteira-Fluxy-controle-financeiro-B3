@@ -18,7 +18,7 @@
  * superestimar a projeção. Por isso ela é estimativa, nunca fato.
  */
 
-import { hasUnknownCostBasis } from './positions';
+import { hasUnknownCostBasis, OPENING_IMPORT_KEY_PREFIX } from './positions';
 
 export interface IncomeTransactionLike {
   symbol: string;
@@ -228,6 +228,16 @@ export interface DividendBaseAssessment {
   hasFull12MonthHistory: boolean;
   /** Aviso pronto p/ UI quando incompleto ou histórico < 12 meses. */
   warning: string | null;
+  /** Tickers com abertura pelo consolidado (posição provada pela B3). */
+  openingSymbols: string[];
+  /** Data da abertura mais antiga (YYYY-MM-DD), null sem abertura. */
+  openingDate: string | null;
+  /**
+   * true = custo de referência é o fechamento do consolidado (não o PM
+   * real): %/yield medem DESDE A ABERTURA — calculam, rotulados, em
+   * vez de suprimidos como "base incompleta" (leitura real 12/12).
+   */
+  referenceBasis: boolean;
 }
 
 /**
@@ -289,6 +299,19 @@ export function assessDividendBase(input: {
     if (!firstTransactionDate || day < firstTransactionDate) firstTransactionDate = day;
   }
 
+  // Abertura pelo consolidado prova que a posição já existia: provento
+  // anterior à 1ª compra registrada (mas da posição do consolidado)
+  // NÃO é órfão nem torna a base incompleta.
+  const openingSymbols = new Set<string>();
+  let openingDate: string | null = null;
+  for (const t of input.transactions) {
+    if (typeof t.importKey === 'string' && t.importKey.startsWith(OPENING_IMPORT_KEY_PREFIX)) {
+      openingSymbols.add(t.symbol.toUpperCase());
+      const day = dateOnly(t.date);
+      if (day && (!openingDate || day < openingDate)) openingDate = day;
+    }
+  }
+
   const orphanSymbols = new Set<string>();
   const beforeFirstBuy = new Set<string>();
   let firstReceivedDate: string | null = null;
@@ -302,6 +325,7 @@ export function assessDividendBase(input: {
     // das somas do usuário por filterUserReceivedDividends).
     if (originOf(d as IncomeDividendLike) === 'brapi') continue;
     const symbol = d.symbol.toUpperCase();
+    if (openingSymbols.has(symbol)) continue;
     const txDays = txDaysBySymbol.get(symbol);
     if (!txDays || txDays.length === 0) {
       orphanSymbols.add(symbol);
@@ -316,11 +340,19 @@ export function assessDividendBase(input: {
   // flag): o PM é referência, não aporte — YoC/XIRR/DY derivados dele
   // seriam enganosos mesmo com a posição completa e 12 meses.
   const unknownCostSymbols = new Set<string>();
+  const referenceCostSymbols = new Set<string>();
   for (const t of input.transactions) {
     if (t.type === 'BUY' && hasUnknownCostBasis(t)) {
-      unknownCostSymbols.add(t.symbol.toUpperCase());
+      const symbol = t.symbol.toUpperCase();
+      // Abertura do consolidado pelo fechamento = base de REFERÊNCIA
+      // válida (valor da posição na abertura): %/yield calculam desde
+      // a abertura, rotulados — não suprimir. Sem custo real FORA da
+      // abertura continua base incompleta.
+      if (openingSymbols.has(symbol)) referenceCostSymbols.add(symbol);
+      else unknownCostSymbols.add(symbol);
     }
   }
+  const referenceBasis = referenceCostSymbols.size > 0;
 
   const reasons: string[] = [];
   if (unknownCostSymbols.size > 0) {
@@ -353,10 +385,20 @@ export function assessDividendBase(input: {
     warning =
       `Base incompleta — importe a posição completa/informe o custo real (${reasons.join('; ')}). ` +
       'Rentabilidade e yield não são mostrados porque dividiriam proventos da carteira real por aportes parciais ou por preço de fechamento.';
-  } else if (coverageStart && !hasFull12MonthHistory) {
-    warning =
-      `Histórico de apenas ${historyMonths} ${historyMonths === 1 ? 'mês' : 'meses'} (< 12): ` +
-      'média mensal e projeção ainda não representam um ano completo.';
+  } else {
+    const parts: string[] = [];
+    if (referenceBasis) {
+      parts.push(
+        `Base de referência: abertura do consolidado${openingDate ? ` de ${openingDate.split('-').reverse().join('/')}` : ''} pelo preço de fechamento — lucro %, yield e rentabilidade medem desde a abertura, não desde a compra original. Informe o preço médio real da corretora para medir desde a compra.`,
+      );
+    }
+    if (coverageStart && !hasFull12MonthHistory) {
+      parts.push(
+        `Histórico de apenas ${historyMonths} ${historyMonths === 1 ? 'mês' : 'meses'} (< 12): ` +
+          'média mensal e projeção ainda não representam um ano completo.',
+      );
+    }
+    warning = parts.length > 0 ? parts.join(' ') : null;
   }
 
   return {
@@ -368,6 +410,9 @@ export function assessDividendBase(input: {
     historyMonths,
     hasFull12MonthHistory,
     warning,
+    openingSymbols: [...openingSymbols].sort(),
+    openingDate,
+    referenceBasis,
   };
 }
 
@@ -423,22 +468,19 @@ export function yieldOnCost(input: {
   if (!base.complete) {
     return { pct: null, received12m, complete: false, warning: base.warning };
   }
-  if (!base.hasFull12MonthHistory) {
-    return {
-      pct: null,
-      received12m,
-      complete: false,
-      warning:
-        base.warning ??
-        'Histórico menor que 12 meses: yield on cost anual ainda não tem base.',
-    };
-  }
   const pct = safePercent(received12m, input.totalCost);
   return {
     pct,
     received12m,
-    complete: pct != null,
-    warning: pct == null ? 'Custo zero ou sem posição: yield on cost não se aplica.' : null,
+    complete: pct != null && base.hasFull12MonthHistory,
+    warning:
+      pct == null
+        ? 'Custo zero ou sem posição: yield on cost não se aplica.'
+        : !base.hasFull12MonthHistory
+          ? `Yield do período registrado (${base.historyMonths} ${base.historyMonths === 1 ? 'mês' : 'meses'}${base.openingDate ? ', desde a abertura' : ''}), não anualizado.`
+          : base.referenceBasis
+            ? 'Sobre o valor de abertura do consolidado (fechamento), não sobre o custo real de compra.'
+            : null,
   };
 }
 
@@ -490,22 +532,17 @@ export function dividendYield12m(input: {
   if (!base.complete) {
     return { pct: null, perShare12m, complete: false, warning: base.warning };
   }
-  if (!base.hasFull12MonthHistory) {
-    return {
-      pct: null,
-      perShare12m,
-      complete: false,
-      warning:
-        base.warning ??
-        'Histórico menor que 12 meses: dividend yield anual ainda não tem base.',
-    };
-  }
   const pct = safePercent(perShare12m, input.currentPrice);
   return {
     pct,
     perShare12m,
-    complete: pct != null,
-    warning: pct == null ? 'Sem cotação atual: dividend yield não se aplica.' : null,
+    complete: pct != null && base.hasFull12MonthHistory,
+    warning:
+      pct == null
+        ? 'Sem cotação atual: dividend yield não se aplica.'
+        : !base.hasFull12MonthHistory
+          ? `DY do período registrado (${base.historyMonths} ${base.historyMonths === 1 ? 'mês' : 'meses'}), não de um ano completo.`
+          : null,
   };
 }
 
@@ -696,14 +733,17 @@ export function incomeSummary(events: IncomeEvent[], today: string): IncomeSumma
     currentMonthRecebido: current.recebido,
     currentMonthAnunciado: current.anunciado,
     last12Recebido,
-    monthlyAverage12: last12Recebido / 12,
+    // Média consistente com o total exibido: divide pelos meses REAIS
+    // de histórico (teto 12) — R$ 636,29 em 2 meses = R$ 318,15/mês,
+    // não R$ 53,02 diluído em 12 meses que não existiram.
+    monthlyAverage12: last12Recebido / Math.max(1, historyMonths),
     nextPayments: events.filter((e) => e.kind === 'anunciado'),
     historyMonths,
     hasFull12MonthHistory,
     warning:
       firstReceived && !hasFull12MonthHistory
         ? `Histórico de apenas ${historyMonths} ${historyMonths === 1 ? 'mês' : 'meses'} de recebimentos (< 12): ` +
-          'a média mensal divide o total por 12 e ainda não representa um ano completo.'
+          `a média mensal é o total dividido por ${historyMonths} ${historyMonths === 1 ? 'mês' : 'meses'} e ainda não representa um ano completo.`
         : null,
   };
 }
