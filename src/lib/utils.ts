@@ -73,6 +73,12 @@ const brlFormatter = new Intl.NumberFormat('pt-BR', {
   maximumFractionDigits: 2,
 });
 
+/** Arredonda p/ centavos (half-up via Math.round em centavos): totais
+ * somam posições já arredondadas — sem divergir 1 centavo do exibido. */
+export function roundMoney(value: number): number {
+  return Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
+}
+
 /** R$ 47.587,54 — nunca compacto, sempre centavos. */
 export function formatBRL(value: number): string {
   return brlFormatter.format(Number.isFinite(value) ? value : 0);
