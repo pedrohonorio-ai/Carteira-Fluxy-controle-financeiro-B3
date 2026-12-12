@@ -29,6 +29,7 @@ on:
       - 'tests/**'
       - 'firebase.json'
       - 'package.json'
+      - 'package-lock.json'
       - '.github/workflows/test-rules.yml'
   pull_request:
     paths:
@@ -36,6 +37,7 @@ on:
       - 'tests/**'
       - 'firebase.json'
       - 'package.json'
+      - 'package-lock.json'
 
 jobs:
   test-rules:
@@ -58,7 +60,7 @@ jobs:
           java-version: '21'
 
       - name: Instalar dependências
-        run: npm install --no-audit --no-fund
+        run: npm ci
 
       - name: Rodar os testes de regras no emulador
         run: npm run test:rules
