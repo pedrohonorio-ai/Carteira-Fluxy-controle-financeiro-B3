@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Fluxy — controle de carteira B3: ações, FIIs, ETFs e BDRs, dividendos e indicadores. Entre na lista de espera do beta fechado." />
+  <meta name="theme-color" content="#09090b" />
+  <title>Fluxy — Controle de Carteira B3 | Lista de espera</title>
+  <style>
+    :root { --bg: #09090b; --card: #18181b; --line: #27272a; --text: #fafafa; --muted: #a1a1aa; --gold: #d4af37; --green: #10b981; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6; }
+    .wrap { max-width: 640px; margin: 0 auto; padding: 48px 20px 64px; }
+    .badge { display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; color: var(--gold); border: 1px solid rgba(212,175,55,.4); border-radius: 999px; padding: 6px 12px; margin-bottom: 20px; }
+    h1 { font-size: 34px; line-height: 1.15; font-weight: 900; letter-spacing: -0.02em; margin-bottom: 14px; }
+    h1 span { color: var(--gold); }
+    .lead { color: var(--muted); font-size: 17px; margin-bottom: 28px; }
+    .benefits { display: grid; gap: 10px; margin-bottom: 32px; }
+    .benefit { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; font-size: 14px; }
+    .benefit b { color: var(--text); }
+    .benefit p { color: var(--muted); font-size: 13px; }
+    form { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; }
+    label { display: block; font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 18px 0 8px; }
+    label:first-child { margin-top: 0; }
+    input[type="email"] { width: 100%; background: #000; border: 1px solid var(--line); border-radius: 12px; color: var(--text); padding: 13px 14px; font-size: 15px; }
+    input[type="email"]:focus { outline: none; border-color: var(--gold); }
+    .opts { display: grid; gap: 8px; }
+    .opt { display: flex; gap: 10px; align-items: flex-start; background: #000; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 14px; cursor: pointer; }
+    .opt:has(input:checked) { border-color: var(--gold); }
+    .opt input { margin-top: 3px; accent-color: var(--gold); }
+    .opt small { display: block; color: var(--muted); font-size: 12px; }
+    .consent { display: flex; gap: 10px; align-items: flex-start; margin-top: 20px; font-size: 13px; color: var(--muted); }
+    .consent input { margin-top: 3px; accent-color: var(--gold); }
+    .consent a { color: var(--text); }
+    button[type="submit"] { width: 100%; margin-top: 20px; background: var(--gold); color: #000; border: 0; border-radius: 12px; padding: 15px; font-size: 14px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+    button[type="submit"]:disabled { opacity: .5; cursor: wait; }
+    .msg { margin-top: 14px; font-size: 14px; display: none; }
+    .msg.ok { display: block; color: var(--green); }
+    .msg.err { display: block; color: #f87171; }
+    footer { margin-top: 32px; font-size: 12px; color: var(--muted); text-align: center; }
+    footer a { color: var(--text); }
+    .disclaimer { margin-top: 12px; font-size: 12px; color: var(--muted); }
+    /* Honeypot anti-robô: fora da tela, sem ocupar espaço no layout. */
+    .hp { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; opacity: 0; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <span class="badge">Beta fechado — vagas limitadas</span>
+    <h1>Sua carteira B3 <span>num só lugar.</span></h1>
+    <p class="lead">Ações, FIIs, ETFs e BDRs, dividendos, preço médio, projeção de renda e indicadores — sem planilha e sem adivinhar preço.</p>
+
+    <div class="benefits">
+      <div class="benefit"><b>Dividendos de verdade</b><p>Pagos e anunciados, com projeção de renda — dados de mercado, não palpite de IA.</p></div>
+      <div class="benefit"><b>Indicadores com base</b><p>P/L, P/VP, DY e ROE com a data do balanço. Tudo marcado como indicativo.</p></div>
+      <div class="benefit"><b>Preço-teto e alertas</b><p>Acompanhe o teto dos seus ativos e receba alertas quando algo mudar.</p></div>
+    </div>
+
+    <form id="waitlist" novalidate>
+      <label for="email">Seu melhor e-mail</label>
+      <input id="email" name="email" type="email" required placeholder="voce@email.com" autocomplete="email" />
+
+      <label>O que você mais quer acompanhar?</label>
+      <div class="opts">
+        <label class="opt"><input type="radio" name="interesse" value="dividendos" required /> <span>Dividendos e renda mensal<small>Quanto entra por mês e quando cai na conta.</small></span></label>
+        <label class="opt"><input type="radio" name="interesse" value="crescimento" /> <span>Crescimento e valorização<small>Evolução do patrimônio e dos fundamentos.</small></span></label>
+        <label class="opt"><input type="radio" name="interesse" value="fiis" /> <span>FIIs<small>Renda de fundos imobiliários, P/VP e DY.</small></span></label>
+        <label class="opt"><input type="radio" name="interesse" value="tudo" /> <span>Tudo isso<small>Carteira completa: ações, FIIs, ETFs e BDRs.</small></span></label>
+      </div>
+
+      <label>Quando o Premium abrir, qual oferta te interessa mais?</label>
+      <div class="opts">
+        <label class="opt"><input type="radio" name="oferta" value="vitalicio" required /> <span>Lote fundador vitalício<small>Pagamento único, com cota mensal de consultas de IA incluída. Vagas limitadas.</small></span></label>
+        <label class="opt"><input type="radio" name="oferta" value="anual" /> <span>Pagamento anual<small>Um único pagamento por ano, sem mensalidade.</small></span></label>
+        <label class="opt"><input type="radio" name="oferta" value="nenhuma" /> <span>Só quero o plano gratuito por enquanto<small>Sem compromisso — acompanhe a carteira de graça.</small></span></label>
+      </div>
+
+      <label>Que ativos você tem que o Fluxy ainda não cobre? <span style="text-transform:none;letter-spacing:0">(opcional, pode marcar vários)</span></label>
+      <div class="opts">
+        <label class="opt"><input type="checkbox" name="ativosNaoCobertos" value="tesouro-renda-fixa" /> <span>Tesouro Direto e renda fixa<small>CDB, LCI/LCA, debêntures…</small></span></label>
+        <label class="opt"><input type="checkbox" name="ativosNaoCobertos" value="fundos" /> <span>Fundos de investimento<small>Multimercado, ações, previdência…</small></span></label>
+        <label class="opt"><input type="checkbox" name="ativosNaoCobertos" value="cripto" /> <span>Criptomoedas</span></label>
+        <label class="opt"><input type="checkbox" name="ativosNaoCobertos" value="exterior" /> <span>Investimentos no exterior<small>Ações e ETFs lá fora, conta em dólar…</small></span></label>
+        <label class="opt"><input type="checkbox" name="ativosNaoCobertos" value="outros" /> <span>Outros</span></label>
+      </div>
+
+      <label class="consent">
+        <input type="checkbox" name="consentimento" required />
+        <span>Concordo em receber e-mails do Fluxy sobre a lista de espera e o beta, e li a <a href="privacidade.html">política de privacidade</a>. Posso pedir a exclusão dos meus dados a qualquer momento. (LGPD)</span>
+      </label>
+
+      <button type="submit">Quero entrar na lista de espera</button>
+
+      <!-- Honeypot: campo oculto que humano não vê nem preenche.
+           Robô que preenche tudo cai aqui e o servidor descarta em
+           silêncio (ver server/waitlist.ts). -->
+      <div class="hp" aria-hidden="true">
+        <label for="website">Não preencha este campo</label>
+        <input id="website" name="website" type="text" tabindex="-1" autocomplete="off" />
+      </div>
+      <p class="msg ok" id="msg-ok">Quase lá: enviamos um e-mail de confirmação — clique no link dele para entrar na lista. Avisaremos quando o beta abrir.</p>
+      <p class="msg err" id="msg-err">Não foi possível enviar agora. Tente novamente em alguns minutos.</p>
+    </form>
+
+    <p class="disclaimer">O Fluxy é uma ferramenta educativa e de cálculo. Não é recomendação de investimento, não sugere compra ou venda de ativos e não substitui a orientação de um profissional certificado. Veja o <a href="disclaimer.html">aviso completo</a>. Cotações com atraso.</p>
+
+    <footer>
+      <a href="termos.html">Termos de uso</a> · <a href="privacidade.html">Política de privacidade</a> · <a href="disclaimer.html">Aviso de não-recomendação</a><br />
+      Fluxy — Controle de Carteira B3
+    </footer>
+  </main>
+
+  <script>
+    // Endpoint da lista de espera (POST /api/waitlist no servidor do app).
+    // Relativo = mesmo domínio do servidor. Se a landing for publicada em
+    // outro domínio, trocar pela URL absoluta do servidor — o endpoint
+    // aceita CORS (ver server/waitlist.ts e landing/README.md).
+    var WAITLIST_ENDPOINT = '/api/waitlist';
+
+    var form = document.getElementById('waitlist');
+    // Tempo mínimo anti-robô: o servidor descarta em silêncio envio
+    // rápido demais para um humano ter preenchido o formulário.
+    var formOpenedAt = Date.now();
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var ok = document.getElementById('msg-ok');
+      var err = document.getElementById('msg-err');
+      ok.className = 'msg ok'; err.className = 'msg err';
+      ok.style.display = 'none'; err.style.display = 'none';
+      if (!form.checkValidity()) { form.reportValidity(); return; }
+      var data = new FormData(form);
+      var payload = {
+        email: String(data.get('email') || '').trim(),
+        interesse: String(data.get('interesse') || ''),
+        oferta: String(data.get('oferta') || ''),
+        ativosNaoCobertos: data.getAll('ativosNaoCobertos').map(String),
+        consentimento: data.get('consentimento') === 'on',
+        origem: 'landing',
+        website: String(data.get('website') || ''),
+        tempoNaPaginaMs: Date.now() - formOpenedAt,
+        criadoEm: new Date().toISOString()
+      };
+      var btn = form.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      fetch(WAITLIST_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        ok.style.display = 'block';
+        form.reset();
+      }).catch(function () {
+        err.style.display = 'block';
+      }).finally(function () {
+        btn.disabled = false;
+      });
+    });
+  </script>
+</body>
+</html>
