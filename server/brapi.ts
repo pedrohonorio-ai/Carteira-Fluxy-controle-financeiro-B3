@@ -226,14 +226,52 @@ function mapDividendType(label: string | undefined): NormalizedDividend['type'] 
 // Cotações + indicadores (v1)
 // ---------------------------------------------------------------------------
 
+/**
+ * Preço utilizável da resposta da brapi: regularMarketPrice; sem ele
+ * (FII/direito fora de pregão volta 0/null), o fechamento anterior é
+ * cotação real — melhor que preço=custo fingindo lucro zero.
+ */
+export function pickQuotePrice(quote: any): number | null {
+  for (const field of ['regularMarketPrice', 'regularMarketPreviousClose']) {
+    const v = quote?.[field];
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+  }
+  return null;
+}
+
+/** Mapa com concorrência limitada, preservando a ordem. */
+export async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 async function fetchQuoteRaw(symbol: string): Promise<CachedResult<any> | null> {
   const key = `quote:${symbol}`;
   const cached = getCached<any>(key);
   if (cached) return cached;
-  const data = await brapiFetch(
+  let data = await brapiFetch(
     `/quote/${encodeURIComponent(symbol)}?modules=defaultKeyStatistics,financialData,summaryProfile`,
   );
-  const result = data?.results?.[0] ?? null;
+  let result = data?.results?.[0] ?? null;
+  if (!result || pickQuotePrice(result) == null) {
+    // Retry sem módulos: a chamada pesada falha/429 em lote (23 ativos
+    // sequenciais estouravam o tempo e 8 voltavam sem cotação, incl.
+    // HGLG11) — a simples costuma responder e traz o preço.
+    data = await brapiFetch(`/quote/${encodeURIComponent(symbol)}`);
+    result = data?.results?.[0] ?? result;
+  }
   if (!result) {
     // Falha de rede/cota: se houver cache vencido, serve ele (stale).
     const stale = cache.get(key);
@@ -459,15 +497,15 @@ function isFinancialSector(quote: any): boolean {
 }
 
 export async function fetchQuoteBundle(symbols: string[]): Promise<QuoteBundle[]> {
-  const out: QuoteBundle[] = [];
-  // Plano gratuito: 1 requisição simultânea — busca sequencial.
-  for (const raw of symbols) {
+  // Concorrência limitada (4): sequencial, 23 ativos × (cotação +
+  // dividendos + indicadores) estourava os 60s da função e parte
+  // voltava sem cotação. Cache por ticker continua valendo.
+  const bundles = await mapWithConcurrency(symbols, 4, async (raw): Promise<QuoteBundle | null> => {
     const symbol = raw.toUpperCase().trim();
-    if (!symbol) continue;
+    if (!symbol) return null;
     const quoteResult = await fetchQuoteRaw(symbol);
     const quote = quoteResult?.data ?? null;
-    const price =
-      typeof quote?.regularMarketPrice === 'number' ? quote.regularMarketPrice : null;
+    const price = pickQuotePrice(quote);
 
     let indicators = emptyIndicators();
     let checklist = emptyChecklist();
@@ -553,7 +591,7 @@ export async function fetchQuoteBundle(symbols: string[]): Promise<QuoteBundle[]
       }
     }
 
-    out.push({
+    return {
       symbol,
       price,
       longName: quote?.longName,
@@ -561,9 +599,9 @@ export async function fetchQuoteBundle(symbols: string[]): Promise<QuoteBundle[]
       checklist,
       updatedAt: quoteResult ? new Date(quoteResult.fetchedAt).toISOString() : null,
       stale: quoteResult?.stale ?? false,
-    });
-  }
-  return out;
+    };
+  });
+  return bundles.filter((b): b is QuoteBundle => b != null);
 }
 
 /** Tamanho do lote de tickers por chamada interna de cotações. */
