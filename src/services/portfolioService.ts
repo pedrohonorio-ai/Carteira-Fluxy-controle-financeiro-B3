@@ -18,6 +18,22 @@ import { db, auth } from '../firebase';
 import { Asset, Transaction, Dividend, UserProfile, Report } from '../types';
 import { geminiService } from './geminiService';
 import { safe, validateAsset, sanitizeAssetData, ensureNumber, safeISODate } from '../lib/utils';
+import {
+  buildIncomeEvents,
+  computePositions,
+  dividendYield12m,
+  filterNewDividends,
+  inferAssetType,
+  filterNewTransactions,
+  recordActivation,
+  sanitizeFeedback,
+  shouldRecordActivation,
+  todayInSaoPaulo,
+  yieldOnCost as computeYieldOnCost,
+  type ActivationEvent,
+  type ImportedDividend,
+  type ImportedTransaction,
+} from '../lib/ledger';
 
 // Real SHA-256 hash for integrity
 export const generateHash = async (data: string, previousHash: string = '', index: number = 0) => {
@@ -196,6 +212,48 @@ export const portfolioService = {
     });
   },
 
+  /**
+   * Perfil do usuário em tempo real — carrega a meta de renda mensal e
+   * a conferência com a posição oficial (campos do próprio usuário no
+   * doc users/{uid}; as regras atuais aceitam, sem alteração).
+   */
+  subscribeToProfile(uid: string, callback: (profile: UserProfile | null) => void) {
+    const path = `users/${uid}`;
+    return onSnapshot(doc(db, path), (snapshot) => {
+      callback(snapshot.exists() ? (snapshot.data() as UserProfile) : null);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    });
+  },
+
+  /** Grava configurações do perfil. Nunca toca role/premium. */
+  async updateProfileSettings(
+    uid: string,
+    settings: Partial<
+      Pick<
+        UserProfile,
+        | 'metaRendaMensal'
+        | 'conferencia'
+        | 'outrosAtivos'
+        | 'metasFaixas'
+        | 'snapshotsDiarios'
+        | 'termosAceitosVersao'
+        | 'termosAceitosEm'
+        | 'medicaoConsentimento'
+        | 'ativacao'
+        | 'resumosMensais'
+      >
+    >,
+  ) {
+    const path = `users/${uid}`;
+    try {
+      await updateDoc(doc(db, path), { ...settings });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+      throw error;
+    }
+  },
+
   async addTransaction(uid: string, transaction: Omit<Transaction, 'id' | 'hash' | 'previousHash' | 'index'>) {
     const path = `users/${uid}/transactions`;
     try {
@@ -362,74 +420,63 @@ export const portfolioService = {
         return;
       }
 
-      let totalQuantity = 0;
-      let totalCost = 0;
-      
-      const sortedTransactions = transactions.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      // Posição/PM pelo núcleo puro testado (computePositions): venda
+      // parcial mantém PM, venda maior que a posição não gera custo
+      // negativo nem PM dobrado na recompra, NaN não propaga.
+      const sortedTransactions = [...transactions].sort(
+        (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
+      );
       const acquisitionDate = sortedTransactions[0].date;
+      const computed = computePositions(sortedTransactions).find(
+        (p) => p.symbol === symbol.toUpperCase(),
+      );
+      const totalQuantity = computed?.quantity ?? 0;
+      const totalCost = computed?.totalCost ?? 0;
+      const averagePrice = computed?.averagePrice ?? 0;
+      const today = todayInSaoPaulo();
 
-      for (const t of sortedTransactions) {
-        if (t.type === 'BUY') {
-          totalCost += t.quantity * t.price;
-          totalQuantity += t.quantity;
-        } else {
-          const avgPrice = totalQuantity > 0 ? totalCost / totalQuantity : 0;
-          totalQuantity -= t.quantity;
-          totalCost = totalQuantity * avgPrice;
-        }
-      }
+      // Proventos recebidos do ativo: eventos deduplicados B3 x brapi,
+      // posição na data-com, amount já é o total (sem dupla
+      // multiplicação e sem dobrar o mesmo provento das duas fontes).
+      const totalDividends = buildIncomeEvents(dividends, sortedTransactions, today)
+        .filter((e) => e.kind === 'recebido')
+        .reduce((acc, e) => acc + e.total, 0);
 
-      const averagePrice = totalQuantity > 0 ? totalCost / totalQuantity : 0;
-      
-      const aDate = new Date(acquisitionDate).getTime();
-      
-      // Calculate Total Dividends received based on quantity at the time
-      let totalDividends = 0;
-      const paidDividends = dividends.filter(d => d.status === 'PAID' && new Date(d.date).getTime() >= aDate);
-      
-      for (const div of paidDividends) {
-        const divDate = new Date(div.date).getTime();
-        // Calculate quantity at the time of dividend
-        const qtyAtTime = sortedTransactions
-          .filter(t => new Date(t.date).getTime() <= divDate)
-          .reduce((acc, t) => t.type === 'BUY' ? acc + t.quantity : acc - t.quantity, 0);
-        
-        if (qtyAtTime > 0) {
-          const perShare = div.amountPerShare || (div.quantity > 0 ? div.amount / div.quantity : div.amount);
-          totalDividends += perShare * qtyAtTime;
-        }
-      }
-      
-      const nextDividend = dividends
-        .filter(d => (d.status === 'PREDICTED' || d.status === 'ANNOUNCED') && 
-                     new Date(d.date) >= new Date() &&
-                     new Date(d.date).getTime() >= aDate)
-        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())[0];
+      const nextDividend = buildIncomeEvents(dividends, sortedTransactions, today)
+        .filter((e) => e.kind === 'anunciado')
+        .sort((a, b) => (a.paymentDate < b.paymentDate ? -1 : 1))[0];
 
-      // Calculate Yield on Cost (Historical: total dividends / total cost)
-      const yieldOnCost = totalCost > 0 ? (totalDividends / totalCost) * 100 : 0;
-      
-      // Calculate Annual Dividend Yield (Last 12 months dividends / current price)
-      const oneYearAgo = new Date();
-      oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-      const last12MonthsDividends = dividends
-        .filter(d => d.status === 'PAID' && 
-                     new Date(d.date) >= oneYearAgo &&
-                     new Date(d.date).getTime() >= aDate)
-        .reduce((acc, d) => acc + (d.amountPerShare || (d.quantity > 0 ? d.amount / d.quantity : d.amount)), 0);
-      
       const assetQ = query(collection(db, assetsPath), where('symbol', '==', symbol));
       const assetSnap = await getDocs(assetQ);
-      
+
       const existingAsset = !assetSnap.empty ? assetSnap.docs[0].data() as Asset : null;
       const currentPrice = existingAsset?.currentPrice || sortedTransactions[sortedTransactions.length - 1].price;
-      
-      const dividendYield = currentPrice > 0 ? (last12MonthsDividends / currentPrice) * 100 : 0;
-      
+
+      // YoC/DY gravados seguem a mesma regra das telas: base completa +
+      // 12 meses, senão 0 (a tela mostra "—"/base incompleta pelo
+      // cálculo ao vivo; nunca percentual de base parcial/abertura sem
+      // custo real).
+      const yieldOnCost =
+        computeYieldOnCost({
+          dividends,
+          transactions: sortedTransactions,
+          totalCost,
+          today,
+          symbol,
+        }).pct ?? 0;
+      const dividendYield =
+        dividendYield12m({
+          dividends,
+          transactions: sortedTransactions,
+          currentPrice,
+          today,
+          symbol,
+        }).pct ?? 0;
+
       const assetData: any = sanitizeAssetData({
         symbol,
         name: existingAsset?.name || symbol,
-        type: symbol.length === 5 || symbol.endsWith('11') ? 'FII' : 'STOCK',
+        type: inferAssetType(symbol, existingAsset?.name),
         quantity: totalQuantity,
         averagePrice,
         currentPrice,
@@ -438,7 +485,7 @@ export const portfolioService = {
         yieldOnCost,
         dividendYield,
         totalDividends,
-        nextDividend: nextDividend ? { amount: nextDividend.amount, date: nextDividend.date } : null,
+        nextDividend: nextDividend ? { amount: nextDividend.total, date: nextDividend.paymentDate } : null,
         indicators: existingAsset?.indicators || null,
         checklist: existingAsset?.checklist || null
       });
@@ -605,10 +652,17 @@ export const portfolioService = {
         const pDate = new Date(p.date).toISOString().split('T')[0];
         const pStatus = p.status || 'PREDICTED';
         
-        const existing = existingDocs.find(d => 
-          d.symbol === p.symbol && 
-          new Date(d.date).toISOString().split('T')[0] === pDate
+        // Chave de duplicata: símbolo + data + tipo. Um DIVIDENDO e um JCP
+        // pagos no mesmo dia são proventos distintos e não podem se sobrescrever.
+        const existing = existingDocs.find(d =>
+          d.symbol === p.symbol &&
+          new Date(d.date).toISOString().split('T')[0] === pDate &&
+          (d.type || 'DIVIDEND') === (p.type || 'DIVIDEND')
         );
+
+        // Provento importado do extrato oficial é fato registrado: a
+        // sincronização da brapi nunca sobrescreve nem duplica ele.
+        if (existing?.source?.startsWith('b3')) continue;
 
         if (!existing) {
           await addDoc(collection(db, path), {
@@ -621,6 +675,7 @@ export const portfolioService = {
             dataEx: p.dataEx || null,
             type: p.type || 'DIVIDEND',
             status: pStatus,
+            source: 'brapi',
             createdAt: new Date().toISOString()
           });
           updatedSymbols.add(p.symbol);
@@ -639,6 +694,7 @@ export const portfolioService = {
               dataEx: p.dataEx || existing.dataEx || null,
               type: p.type || existing.type || 'DIVIDEND',
               status: pStatus,
+              source: 'brapi',
               updatedAt: new Date().toISOString()
             });
             updatedSymbols.add(p.symbol);
@@ -683,7 +739,8 @@ export const portfolioService = {
 
       for (const d of docs) {
         const date = new Date(d.date).toISOString().split('T')[0];
-        const key = `${d.symbol}-${date}`;
+        // Mesma chave de syncDividends: símbolo + data + tipo.
+        const key = `${d.symbol}-${date}-${d.type || 'DIVIDEND'}`;
         
         // Check if dividend is before acquisition date
         const asset = assets.find(a => a.symbol === d.symbol);
@@ -808,6 +865,187 @@ export const portfolioService = {
     }
   },
 
+  /**
+   * Importação determinística do livro-razão (extrato oficial B3 ou CSV
+   * genérico — ver src/lib/ledger). Sem verificação por IA: a fonte é o
+   * arquivo oficial e o parser é determinístico. Deduplicação idempotente
+   * por importKey + assinatura de conteúdo: reimportar o mesmo arquivo
+   * não grava nada. Depois de gravar, a cadeia de hashes é reparada em
+   * ordem cronológica e os ativos afetados são recalculados.
+   */
+  async importLedger(
+    uid: string,
+    importedTransactions: ImportedTransaction[],
+    importedDividends: ImportedDividend[],
+  ): Promise<{
+    addedTransactions: number;
+    /** Destas, quantas são abertura de carteira (b3-abertura:*). */
+    addedOpeningTransactions: number;
+    duplicateTransactions: number;
+    addedDividends: number;
+    duplicateDividends: number;
+  }> {
+    const txPath = `users/${uid}/transactions`;
+    const divPath = `users/${uid}/dividends`;
+    try {
+      const [txSnap, divSnap] = await Promise.all([
+        getDocs(collection(db, txPath)),
+        getDocs(collection(db, divPath)),
+      ]);
+      const existingTx = txSnap.docs.map((d) => d.data() as Transaction);
+      const existingDiv = divSnap.docs.map((d) => d.data() as Dividend);
+
+      const txFilter = filterNewTransactions(importedTransactions, existingTx);
+      const divFilter = filterNewDividends(importedDividends, existingDiv);
+
+      const freshTx = [...txFilter.fresh].sort((a, b) =>
+        a.date === b.date ? 0 : a.date < b.date ? -1 : 1,
+      );
+      let index =
+        existingTx.length > 0 ? Math.max(...existingTx.map((t) => t.index)) + 1 : 0;
+      let previousHash =
+        index > 0
+          ? [...existingTx].sort((a, b) => b.index - a.index)[0]!.hash
+          : '';
+
+      const symbolsToRecalculate = new Set<string>();
+      for (const t of freshTx) {
+        // Meio-dia UTC: a data exibida no Brasil é a do extrato, sem
+        // virar o dia anterior pelo fuso.
+        const date = `${t.date}T12:00:00.000Z`;
+        const hash = await generateHash(
+          `${t.symbol}-${t.type}-${t.quantity}-${t.price}-${date}`,
+          previousHash,
+          index,
+        );
+        await addDoc(collection(db, txPath), {
+          symbol: t.symbol,
+          type: t.type,
+          quantity: t.quantity,
+          price: t.price,
+          fees: t.fees,
+          date,
+          hash,
+          previousHash,
+          index,
+          source: t.source,
+          importKey: t.importKey,
+          eventType: t.eventType,
+          ...(t.costBasisKnown != null ? { costBasisKnown: t.costBasisKnown } : {}),
+          ...(t.institution ? { institution: t.institution } : {}),
+          ...(t.rawMovement ? { rawMovement: t.rawMovement } : {}),
+          isAIVerified: false,
+          verificationReason: t.importKey.startsWith('b3-abertura:')
+            ? t.costBasisKnown === false
+              ? 'Abertura de carteira a partir da posição consolidada da B3 (diferença reconciliada, preço de fechamento sem custo real)'
+              : 'Abertura de carteira a partir da posição consolidada da B3 (diferença reconciliada, preço médio confirmado na prévia)'
+            : `Importado de ${t.source} (extrato oficial, sem IA)`,
+        });
+        symbolsToRecalculate.add(t.symbol);
+        previousHash = hash;
+        index++;
+      }
+
+      for (const d of divFilter.fresh) {
+        await addDoc(collection(db, divPath), {
+          symbol: d.symbol,
+          amount: d.amount,
+          amountPerShare: d.amountPerShare,
+          quantity: d.quantity,
+          date: `${d.date}T12:00:00.000Z`,
+          type: d.type,
+          status: d.status,
+          source: d.source,
+          importKey: d.importKey,
+          ...(d.institution ? { institution: d.institution } : {}),
+          createdAt: new Date().toISOString(),
+        });
+        symbolsToRecalculate.add(d.symbol);
+      }
+
+      if (freshTx.length > 0) {
+        await this.repairIntegrity(uid);
+      }
+      // Só recalcula ativo que tem transação (provento sozinho não cria ativo).
+      const symbolsWithTx = new Set([
+        ...existingTx.map((t) => t.symbol),
+        ...freshTx.map((t) => t.symbol),
+      ]);
+      for (const symbol of symbolsToRecalculate) {
+        if (symbolsWithTx.has(symbol)) {
+          await this.recalculateAsset(uid, symbol);
+        }
+      }
+
+      return {
+        addedTransactions: freshTx.length,
+        addedOpeningTransactions: freshTx.filter((t) =>
+          t.importKey.startsWith('b3-abertura:'),
+        ).length,
+        duplicateTransactions: txFilter.duplicates.length,
+        addedDividends: divFilter.fresh.length,
+        duplicateDividends: divFilter.duplicates.length,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, txPath);
+      throw error;
+    }
+  },
+
+  /**
+   * Correção guiada do diff (rodada 2): grava UMA transação auditável de
+   * origem 'ajuste-conferencia' — nunca edita histórico. Sem verificação
+   * por IA: é decisão explícita do usuário a partir da posição oficial.
+   * Repara a cadeia de hashes em ordem cronológica, como a importação,
+   * e recalcula o ativo. Desfazer = lançar a inversa (buildInverseCorrection).
+   */
+  async applyCorrection(
+    uid: string,
+    correction: ImportedTransaction & { note: string },
+  ): Promise<string> {
+    const txPath = `users/${uid}/transactions`;
+    try {
+      const txSnap = await getDocs(collection(db, txPath));
+      const existingTx = txSnap.docs.map((d) => d.data() as Transaction);
+      const index =
+        existingTx.length > 0 ? Math.max(...existingTx.map((t) => t.index)) + 1 : 0;
+      const previousHash =
+        index > 0 ? [...existingTx].sort((a, b) => b.index - a.index)[0]!.hash : '';
+      // Meio-dia UTC, como na importação: o dia exibido é o do ajuste.
+      const date = `${correction.date}T12:00:00.000Z`;
+      const hash = await generateHash(
+        `${correction.symbol}-${correction.type}-${correction.quantity}-${correction.price}-${date}`,
+        previousHash,
+        index,
+      );
+      const docRef = await addDoc(collection(db, txPath), {
+        symbol: correction.symbol,
+        type: correction.type,
+        quantity: correction.quantity,
+        price: correction.price,
+        fees: correction.fees,
+        date,
+        hash,
+        previousHash,
+        index,
+        source: correction.source,
+        importKey: correction.importKey,
+        eventType: correction.eventType,
+        ...(correction.costBasisKnown != null
+          ? { costBasisKnown: correction.costBasisKnown }
+          : {}),
+        isAIVerified: false,
+        verificationReason: correction.note,
+      });
+      await this.repairIntegrity(uid);
+      await this.recalculateAsset(uid, correction.symbol);
+      return docRef.id;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, txPath);
+      throw error;
+    }
+  },
+
   async clearPortfolio(uid: string) {
     try {
       const collections = ['assets', 'transactions', 'dividends', 'reports'];
@@ -852,6 +1090,62 @@ export const portfolioService = {
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  },
+
+  /**
+   * Feedback do usuário (rodada 6) — grava na coleção `eventos`, que as
+   * regras JÁ publicadas permitem: usuário autenticado cria doc com o
+   * próprio userId e só admin lê (ninguém lê o feedback dos outros, nem o
+   * próprio depois de enviado). Campos extras (tipo/mensagem) são aceitos
+   * pelas regras atuais. Retorna false se inválido ou se a gravação falhar.
+   */
+  async registrarFeedback(
+    userId: string,
+    input: { tipo?: unknown; mensagem?: unknown },
+  ): Promise<boolean> {
+    const clean = sanitizeFeedback(input);
+    if (!clean) return false;
+    try {
+      await addDoc(collection(db, 'eventos'), {
+        userId,
+        evento: 'feedback',
+        tipo: clean.tipo,
+        mensagem: clean.mensagem,
+        timestamp: serverTimestamp(),
+      });
+      return true;
+    } catch (error) {
+      console.error('Feedback não gravado:', error);
+      return false;
+    }
+  },
+
+  /**
+   * Marco de ativação do beta (importou/conferiu/viu proventos/recebeu
+   * resumo) — SÓ com consentimento de medição no perfil e só na 1ª vez.
+   * Grava o marco no perfil (ativacao) e um doc em `eventos` (leitura só
+   * admin). Sem consentimento, não grava nada. Nunca quebra o fluxo:
+   * erro aqui é só log.
+   */
+  async registrarAtivacao(userId: string, evento: ActivationEvent): Promise<void> {
+    try {
+      const profile = await this.getUserProfile(userId).catch(() => null);
+      if (!profile) return;
+      if (!shouldRecordActivation(profile.ativacao, evento, profile.medicaoConsentimento)) {
+        return;
+      }
+      const at = new Date().toISOString();
+      await this.updateProfileSettings(userId, {
+        ativacao: recordActivation(profile.ativacao, evento, at),
+      });
+      await addDoc(collection(db, 'eventos'), {
+        userId,
+        evento: `ativacao_${evento}`,
+        timestamp: serverTimestamp(),
+      });
+    } catch (error) {
+      console.error('Ativação não registrada:', error);
     }
   }
 };
