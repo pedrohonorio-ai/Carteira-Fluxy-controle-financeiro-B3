@@ -164,7 +164,7 @@ service cloud.firestore {
       return data.uid is string &&
              data.displayName is string && data.displayName.size() < 100 &&
              isValidEmail(data.email) &&
-             (data.photoURL == null || isValidUrl(data.photoURL)) &&
+             (!('photoURL' in data) || data.photoURL == null || data.photoURL == '' || isValidUrl(data.photoURL)) &&
              isValidDateString(data.createdAt) &&
              (!('totalLogins' in data) || data.totalLogins is number) &&
              (!('ultimoAcesso' in data) || data.ultimoAcesso is number) &&
@@ -196,7 +196,7 @@ service cloud.firestore {
              isPositive(data.price) &&
              isValidDateString(data.date) &&
              data.hash is string &&
-             (data.previousHash == null || data.previousHash is string) &&
+             (!('previousHash' in data) || data.previousHash == null || data.previousHash is string) &&
              data.index is number &&
              (!('isAIVerified' in data) || data.isAIVerified is bool) &&
              (!('verificationReason' in data) || data.verificationReason is string);
