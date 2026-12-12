@@ -1,3 +1,5 @@
+import { inferAssetType } from './ledger/assetType';
+
 /**
  * Wrapper seguro para execução de funções que podem falhar.
  * @param fn Função a ser executada
@@ -32,7 +34,7 @@ export function sanitizeAssetData(asset: any): any {
     quantity: Number(asset.quantity || 0),
     averagePrice: Number(asset.averagePrice || 0),
     currentPrice: Number(asset.currentPrice || 0),
-    type: asset.type || (asset.symbol?.endsWith('11') ? 'FII' : 'STOCK')
+    type: asset.type || inferAssetType(asset.symbol || '', asset.name)
   };
 }
 
