@@ -60,9 +60,16 @@ interface QuoteResponse {
   };
 }
 
+// Preços e indicadores pediam as MESMAS cotações em duas chamadas
+// seguidas (2×23 tickers) — cache curto por conjunto de símbolos.
+const quotesCache = new Map<string, { at: number; data: QuoteResponse[] }>();
+const QUOTES_CLIENT_TTL_MS = 60_000;
+
 async function fetchQuotes(assets: Asset[]): Promise<QuoteResponse[]> {
   if (assets.length === 0) return [];
   const symbols = [...new Set(assets.map((a) => a.symbol.toUpperCase()))].join(",");
+  const cached = quotesCache.get(symbols);
+  if (cached && Date.now() - cached.at < QUOTES_CLIENT_TTL_MS) return cached.data;
   try {
     const res = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(symbols)}`, {
       headers: await authHeaders(),
@@ -71,7 +78,9 @@ async function fetchQuotes(assets: Asset[]): Promise<QuoteResponse[]> {
       console.warn(`market/quotes falhou (HTTP ${res.status}) — mantendo dados salvos.`);
       return [];
     }
-    return (await res.json()) as QuoteResponse[];
+    const data = (await res.json()) as QuoteResponse[];
+    if (data.length > 0) quotesCache.set(symbols, { at: Date.now(), data });
+    return data;
   } catch (error) {
     console.error("Erro ao buscar cotações:", error);
     return [];
@@ -93,19 +102,29 @@ export const marketService = {
    */
   async fetchPricesWithMeta(assets: Asset[]): Promise<{
     prices: { symbol: string; price: number }[];
+    /** Pedidos que a fonte não cotou (só quando a chamada respondeu). */
+    missingSymbols: string[];
     updatedAt: string | null;
     stale: boolean;
   }> {
     const quotes = await fetchQuotes(assets);
     const prices = quotes
-      .filter((q) => typeof q.price === "number")
+      .filter((q) => typeof q.price === "number" && (q.price as number) > 0)
       .map((q) => ({ symbol: q.symbol, price: q.price as number }));
+    const priced = new Set(prices.map((p) => p.symbol.toUpperCase()));
+    const missingSymbols =
+      quotes.length === 0
+        ? []
+        : [...new Set(assets.map((a) => a.symbol.toUpperCase()))].filter(
+            (sym) => !priced.has(sym),
+          );
     const stamps = quotes
       .map((q) => q.updatedAt)
       .filter((s): s is string => typeof s === "string" && s.length > 0)
       .sort();
     return {
       prices,
+      missingSymbols,
       updatedAt: stamps.length > 0 ? stamps[stamps.length - 1] : null,
       stale: quotes.some((q) => q.stale === true),
     };

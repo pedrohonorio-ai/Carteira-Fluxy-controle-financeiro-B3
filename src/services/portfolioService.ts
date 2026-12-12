@@ -549,7 +549,11 @@ export const portfolioService = {
     }
   },
 
-  async updateAssetPrices(uid: string, prices: { symbol: string, price: number }[]) {
+  async updateAssetPrices(
+    uid: string,
+    prices: { symbol: string, price: number }[],
+    missingSymbols: string[] = [],
+  ) {
     const assetsPath = `users/${uid}/assets`;
     try {
       const q = query(collection(db, assetsPath));
@@ -562,8 +566,13 @@ export const portfolioService = {
         if (priceUpdate) {
           await updateDoc(doc(db, assetsPath, assetDoc.id), {
             currentPrice: priceUpdate.price,
+            quoteMissing: false,
             lastUpdated: new Date().toISOString()
           });
+        } else if (missingSymbols.includes(assetData.symbol.toUpperCase())) {
+          // Sem cotação na fonte: sinalizar — o preço salvo (custo) não
+          // pode fingir lucro zero na tela.
+          await updateDoc(doc(db, assetsPath, assetDoc.id), { quoteMissing: true });
         }
       }
     } catch (error) {
