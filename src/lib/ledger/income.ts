@@ -546,6 +546,27 @@ export function dividendYield12m(input: {
   };
 }
 
+/** DY médio ponderado da carteira pelo valor atual de cada posição.
+ * dy=null/ausente = desconhecido (NUNCA 0: o campo gravado usa 0 como
+ * sentinela de "sem base" e ponderar zeros exibia 0,00%). Cobertura =
+ * fração do valor com DY conhecido; abaixo de 50% não mostra número. */
+export function weightedDividendYield(
+  positions: Array<{ quantity: number; currentPrice: number; dy?: number | null }>,
+): { pct: number | null; coverage: number } {
+  let total = 0, covered = 0, weighted = 0;
+  for (const p of positions) {
+    const value = Number.isFinite(p.quantity) && p.quantity > 0 && Number.isFinite(p.currentPrice) && p.currentPrice > 0
+      ? p.quantity * p.currentPrice : 0;
+    total += value;
+    if (value > 0 && typeof p.dy === 'number' && Number.isFinite(p.dy) && p.dy >= 0) {
+      covered += value;
+      weighted += p.dy * value;
+    }
+  }
+  const coverage = total > 0 ? covered / total : 0;
+  return { pct: covered > 0 && coverage >= 0.5 ? weighted / covered : null, coverage };
+}
+
 /** Quantidade detida do ativo ao fim do dia `date` (inclusive). */
 export function positionAt(
   transactions: IncomeTransactionLike[],
