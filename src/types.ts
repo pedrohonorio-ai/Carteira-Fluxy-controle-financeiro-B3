@@ -58,6 +58,8 @@ export interface Asset {
   quantity: number;
   averagePrice: number;
   currentPrice: number;
+  /** true = última busca não trouxe cotação; currentPrice é referência (custo), lucro não é zero — é desconhecido. */
+  quoteMissing?: boolean;
   lastUpdated: string;
   acquisitionDate?: string;
   yieldOnCost?: number;
